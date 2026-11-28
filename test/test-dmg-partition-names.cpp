@@ -1,0 +1,94 @@
+// Partition names of a UDIF image whose blkx entries carry the name in "Name" only (no "CFName"),
+// as in images written by older tools, and of one that has both ("CFName" wins).
+// The partition list is a "Name (Type : N)" string, see Apple Technical Note TN2166 for UDIF.
+#include "DMGDisk.h"
+#include "MemoryReader.h"
+#include "be.h"
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+static std::string base64(const std::vector<uint8_t>& in)
+{
+	static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (size_t i = 0; i < in.size(); i += 3)
+	{
+		uint32_t v = in[i] << 16;
+		if (i + 1 < in.size()) v |= in[i + 1] << 8;
+		if (i + 2 < in.size()) v |= in[i + 2];
+		out += tbl[(v >> 18) & 63];
+		out += tbl[(v >> 12) & 63];
+		out += i + 1 < in.size() ? tbl[(v >> 6) & 63] : '=';
+		out += i + 2 < in.size() ? tbl[v & 63] : '=';
+	}
+	return out;
+}
+
+// One partition of 8 sectors, stored as a single raw run
+static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
+{
+	const uint32_t sectors = 8;
+	std::vector<uint8_t> data(sectors * 512, 0);
+
+	std::vector<uint8_t> blkx(sizeof(BLKXTable) + 2 * sizeof(BLKXRun), 0);
+	BLKXTable* t = reinterpret_cast<BLKXTable*>(blkx.data());
+	t->fUDIFBlocksSignature = htobe32(0x6d697368);
+	t->infoVersion = htobe32(1);
+	t->firstSectorNumber = htobe64(0);
+	t->sectorCount = htobe64(sectors);
+	t->blocksRunCount = htobe32(2);
+	t->runs[0].type = htobe32(uint32_t(RunType::Raw));
+	t->runs[0].sectorCount = htobe64(sectors);
+	t->runs[0].compLength = htobe64(data.size());
+	t->runs[1].type = htobe32(uint32_t(RunType::Terminator));
+	t->runs[1].sectorStart = htobe64(sectors);
+
+	std::string xml =
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>resource-fork</key><dict>"
+		"<key>blkx</key><array><dict><key>Attributes</key><string>0x0050</string><key>Data</key><data>" + base64(blkx) +
+		"</data><key>ID</key><string>0</string>" + nameKeys + "</dict></array></dict></dict></plist>\n";
+
+	UDIFResourceFile koly;
+	memset(&koly, 0, sizeof(koly));
+	koly.fUDIFSignature = htobe32(UDIF_SIGNATURE);
+	koly.fUDIFVersion = htobe32(4);
+	koly.fUDIFHeaderSize = htobe32(512);
+	koly.fUDIFDataForkLength = htobe64(data.size());
+	koly.fUDIFXMLOffset = htobe64(data.size());
+	koly.fUDIFXMLLength = htobe64(xml.size());
+	koly.fUDIFSectorCount = htobe64(sectors);
+
+	std::vector<uint8_t> file(data);
+	file.insert(file.end(), xml.begin(), xml.end());
+	size_t kolyAt = file.size();
+	file.resize(kolyAt + 512, 0);
+	memcpy(&file[kolyAt], &koly, sizeof(koly));
+	return std::make_shared<MemoryReader>(file.data(), file.size());
+}
+
+static int check(const char* what, const std::string& nameKeys, const char* name, const char* type)
+{
+	DMGDisk disk(makeImage(nameKeys));
+	const auto& parts = disk.partitions();
+	if (parts.size() != 1 || parts[0].name != name || parts[0].type != type || parts[0].size != 8 * 512)
+	{
+		fprintf(stderr, "FAIL %s: %zu partitions\n", what, parts.size());
+		for (const auto& p : parts)
+			fprintf(stderr, "  \"%s\" \"%s\" %llu\n", p.name.c_str(), p.type.c_str(), (unsigned long long) p.size);
+		return 1;
+	}
+	printf("ok %s\n", what);
+	return 0;
+}
+
+int main()
+{
+	int failures = 0;
+	failures += check("Name only", "<key>Name</key><string>whole disk (Apple_HFS : 0)</string>", "whole disk", "Apple_HFS");
+	failures += check("CFName only", "<key>CFName</key><string>disk image (Apple_HFSX : 0)</string>", "disk image", "Apple_HFSX");
+	failures += check("CFName wins", "<key>CFName</key><string>cf (Apple_HFS : 0)</string><key>Name</key><string>plain (Apple_Free : 0)</string>", "cf", "Apple_HFS");
+	return failures ? 1 : 0;
+}

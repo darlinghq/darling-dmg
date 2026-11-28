@@ -70,6 +70,15 @@ if (WITH_TESTS)
 	add_test(NAME CacheTest COMMAND CacheTest)
 endif (WITH_TESTS)
 
+# Tests that need no Boost: cmake -DWITH_DMG_TESTS=ON, then ctest
+if (WITH_DMG_TESTS)
+	enable_testing()
+	add_executable(DMGPartitionNamesTest test/test-dmg-partition-names.cpp)
+	target_include_directories(DMGPartitionNamesTest PRIVATE src)
+	target_link_libraries(DMGPartitionNamesTest dmg)
+	add_test(NAME DMGPartitionNamesTest COMMAND DMGPartitionNamesTest)
+endif (WITH_DMG_TESTS)
+
 add_library(dmg SHARED
 	src/unichar.cpp
 	src/Reader.cpp
