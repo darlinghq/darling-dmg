@@ -4,6 +4,7 @@
 #include "DMGDisk.h"
 #include "FileReader.h"
 #include "exceptions.h"
+#include <string.h>
 
 void openDiskImage(const char* path, DiskImage& image)
 {
@@ -31,6 +32,25 @@ void openDiskImage(const char* path, DiskImage& image)
 			image.volume.reset(new HFSVolume(image.partitions->readerForPartition(i)));
 			return;
 		}
+	}
+
+	// A partition whose name carries no type (a single "Whole_Disk" entry, say) is identified by its contents:
+	// an HFS+/HFSX volume header at byte 1024 (TN1150), or an APFS container superblock ("NXSB" at byte 32).
+	for (size_t i = 0; i < parts.size(); i++)
+	{
+		if (!parts[i].type.empty())
+			continue;
+
+		std::shared_ptr<Reader> reader = image.partitions->readerForPartition(i);
+		if (HFSVolume::isHFSPlus(reader))
+		{
+			image.volume.reset(new HFSVolume(reader));
+			return;
+		}
+
+		char magic[4];
+		if (reader->read(magic, sizeof(magic), 32) == sizeof(magic) && memcmp(magic, "NXSB", 4) == 0)
+			throw function_not_implemented_error("APFS volumes are not supported");
 	}
 
 	throw function_not_implemented_error("No suitable partition found in file");

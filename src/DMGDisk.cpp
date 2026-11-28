@@ -157,7 +157,12 @@ bool DMGDisk::parseNameAndType(const std::string& nameAndType, std::string& name
 	size_t colon, space;
 
 	if (paren == std::string::npos)
-		return false;
+	{
+		// No "(Type : N)" part, e.g. "Whole_Disk": the whole string is the name, the type is unknown (empty).
+		name = nameAndType;
+		type.clear();
+		return true;
+	}
 
 	name = nameAndType.substr(0, paren-1);
 	colon = nameAndType.find(':', paren);
