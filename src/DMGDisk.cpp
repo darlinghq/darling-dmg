@@ -118,10 +118,15 @@ bool DMGDisk::loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetP
 
 		xpathContext->node = nodes->nodeTab[i];
 
+		// Prefer the CFName entry; images without one (older ones, for instance) carry the name in Name.
+		// A string() expression always yields a result, so test for an empty string, not for a missing result.
 		xpathObj = xmlXPathEvalExpression((const xmlChar*) "string(key[text()='CFName']/following-sibling::string)", xpathContext);
-		
-		if (!xpathObj || !xpathObj->stringval)
+
+		if (!xpathObj || !xpathObj->stringval || !*xpathObj->stringval)
+		{
+			xmlXPathFreeObject(xpathObj);
 			xpathObj = xmlXPathEvalExpression((const xmlChar*) "string(key[text()='Name']/following-sibling::string)", xpathContext);
+		}
 
 		if (!xpathObj || !xpathObj->stringval)
 			throw io_error("Invalid XML data, partition Name key not found");
