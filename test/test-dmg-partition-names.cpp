@@ -1,6 +1,10 @@
-// Partition names of a UDIF image whose blkx entries carry the name in "Name" only (no "CFName"),
-// as in images written by older tools, and of one that has both ("CFName" wins).
-// The partition list is a "Name (Type : N)" string, see Apple Technical Note TN2166 for UDIF.
+/*
+ * Copyright (C) 2026 Lubos Dolezel
+ *
+ * Partition names of a UDIF image whose blkx entries carry the name in "Name" only (no "CFName"),
+ * as in images written by older tools, and of one that has both ("CFName" wins).
+ * Each blkx name is a "Name (Type : N)" string.
+ */
 #include "DMGDisk.h"
 #include "MemoryReader.h"
 #include "be.h"
