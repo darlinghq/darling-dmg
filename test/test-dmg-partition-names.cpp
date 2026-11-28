@@ -6,10 +6,14 @@
  * Each blkx name is a "Name (Type : N)" string.
  */
 #include "DMGDisk.h"
+#include "DiskImage.h"
+#include "exceptions.h"
 #include "MemoryReader.h"
 #include "be.h"
 #include <cstdio>
 #include <cstring>
+#include <unistd.h>
+#include <stdlib.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,10 +36,12 @@ static std::string base64(const std::vector<uint8_t>& in)
 }
 
 // One partition of 8 sectors, stored as a single raw run
-static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
+static std::vector<uint8_t> makeImageBytes(const std::string& nameKeys, const char* magic = nullptr, size_t magicAt = 0)
 {
 	const uint32_t sectors = 8;
 	std::vector<uint8_t> data(sectors * 512, 0);
+	if (magic)
+		memcpy(&data[magicAt], magic, strlen(magic));
 
 	std::vector<uint8_t> blkx(sizeof(BLKXTable) + 2 * sizeof(BLKXRun), 0);
 	BLKXTable* t = reinterpret_cast<BLKXTable*>(blkx.data());
@@ -70,7 +76,37 @@ static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
 	size_t kolyAt = file.size();
 	file.resize(kolyAt + 512, 0);
 	memcpy(&file[kolyAt], &koly, sizeof(koly));
+	return file;
+}
+
+static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
+{
+	std::vector<uint8_t> file = makeImageBytes(nameKeys);
 	return std::make_shared<MemoryReader>(file.data(), file.size());
+}
+
+// Opens a typeless-name image through openDiskImage(); returns the error message, or "" if it opened
+static std::string openWithContents(const char* magic, size_t magicAt)
+{
+	std::vector<uint8_t> file = makeImageBytes("<key>Name</key><string>Whole_Disk</string>", magic, magicAt);
+	char path[] = "/tmp/dmg-names-test-XXXXXX";
+	int fd = mkstemp(path);
+	if (fd < 0 || write(fd, file.data(), file.size()) != (ssize_t) file.size())
+		return "cannot write test file";
+	close(fd);
+
+	std::string result;
+	try
+	{
+		DiskImage image;
+		openDiskImage(path, image);
+	}
+	catch (const std::exception& e)
+	{
+		result = e.what();
+	}
+	unlink(path);
+	return result;
 }
 
 static int check(const char* what, const std::string& nameKeys, const char* name, const char* type)
@@ -94,5 +130,27 @@ int main()
 	failures += check("Name only", "<key>Name</key><string>whole disk (Apple_HFS : 0)</string>", "whole disk", "Apple_HFS");
 	failures += check("CFName only", "<key>CFName</key><string>disk image (Apple_HFSX : 0)</string>", "disk image", "Apple_HFSX");
 	failures += check("CFName wins", "<key>CFName</key><string>cf (Apple_HFS : 0)</string><key>Name</key><string>plain (Apple_Free : 0)</string>", "cf", "Apple_HFS");
+	// A blkx name without a "(Type : N)" part is a name only; the type is unknown
+	failures += check("Name without type", "<key>CFName</key><string>Whole_Disk</string><key>Name</key><string>Whole_Disk</string>", "Whole_Disk", "");
+
+	// The filesystem of an untyped partition is identified by its signature
+	std::string apfs = openWithContents("NXSB", 32);
+	if (apfs.find("APFS") == std::string::npos)
+	{
+		fprintf(stderr, "FAIL untyped partition with an APFS superblock: \"%s\"\n", apfs.c_str());
+		failures++;
+	}
+	else
+		printf("ok untyped APFS partition is reported as unsupported\n");
+
+	std::string none = openWithContents(nullptr, 0);
+	if (none.find("No suitable") == std::string::npos)
+	{
+		fprintf(stderr, "FAIL untyped partition without a filesystem: \"%s\"\n", none.c_str());
+		failures++;
+	}
+	else
+		printf("ok untyped partition without a known filesystem\n");
+
 	return failures ? 1 : 0;
 }
