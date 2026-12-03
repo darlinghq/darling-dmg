@@ -174,8 +174,6 @@ static int handle_exceptions_bsd(std::function<int()> func)
 
 int hfs_getattr(const char* path, struct stat* stat)
 {
-	std::cerr << "hfs_getattr(" << path << ")\n";
-
 	return handle_exceptions([&]() {
 #ifndef DARLING
 		*stat = g_volume->stat(path);
@@ -189,8 +187,6 @@ int hfs_getattr(const char* path, struct stat* stat)
 
 int hfs_readlink(const char* path, char* buf, size_t size)
 {
-	std::cerr << "hfs_readlink(" << path << ")\n";
-
 	return handle_exceptions([&]() {
 
 		std::shared_ptr<Reader> file;
@@ -206,8 +202,6 @@ int hfs_readlink(const char* path, char* buf, size_t size)
 
 int hfs_open(const char* path, struct fuse_file_info* info)
 {
-	std::cerr << "hfs_open(" << path << ")\n";
-
 	return handle_exceptions([&]() {
 
 		std::shared_ptr<Reader> file;
@@ -248,8 +242,6 @@ int hfs_release(const char* path, struct fuse_file_info* info)
 
 int hfs_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t offset, struct fuse_file_info* info)
 {
-	std::cerr << "hfs_readdir(" << path << ")\n";
-
 	return handle_exceptions([&]() {
 		std::map<std::string, struct stat> contents;
 
@@ -293,7 +285,6 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen, u
 int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 #endif
 {
-	std::cerr << "hfs_getxattr(" << path << ", " << name << ")\n";
 #if defined(__APPLE__) && !defined(DARLING)
 	if (position > 0) return -ENOSYS; // it's not supported... yet. I think it doesn't happen anymore since osx use less ressource fork
 #endif
