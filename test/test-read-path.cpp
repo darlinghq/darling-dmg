@@ -7,10 +7,12 @@
 #include "CachedReader.h"
 #include "MemoryReader.h"
 #include "DMGPartition.h"
+#include "HFSZlibReader.h"
 #include "dmg.h"
 #include "be.h"
 #include <bzlib.h>
 #include <zlib.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -226,12 +228,83 @@ static void testCompressedRunsAreReadInLargePieces()
 	CHECK(disk->reads.size() <= (compLength[0] + compLength[1]) / (64*1024) + 4);
 }
 
+// decmpfs (HFS+ compression) data is read from the parent reader in large pieces, not 512 bytes at a time
+static void testHFSZlibReaderReadsLargePieces()
+{
+	const uint32_t RUN = 64*1024;
+	const int runs = 4;
+	const uint64_t size = runs * RUN - 1000; // the last run is a short one
+	std::vector<uint8_t> plain(size);
+	std::mt19937 gen(4242);
+	for (size_t i = 0; i < plain.size(); i++)
+		plain[i] = (i / RUN == 2) ? (gen() & 0xff) : (gen() & 0x07); // run 2 does not compress
+
+	std::vector<std::vector<uint8_t>> stored;
+	for (int i = 0; i < runs; i++)
+	{
+		const size_t length = std::min<uint64_t>(RUN, size - i * RUN);
+		if (i == 2)
+		{
+			// Stored as is, after a marker byte
+			std::vector<uint8_t> raw(1, 0xff);
+			raw.insert(raw.end(), plain.begin() + i * RUN, plain.begin() + i * RUN + length);
+			stored.push_back(raw);
+		}
+		else
+		{
+			uLongf zlen = compressBound(length);
+			std::vector<uint8_t> z(zlen);
+			CHECK(compress2(z.data(), &zlen, plain.data() + i * RUN, length, 6) == Z_OK);
+			z.resize(zlen);
+			CHECK(z.size() > 8000 && z.size() < RUN / 2);
+			stored.push_back(z);
+		}
+	}
+
+	// A table of (offset, length) of every run, then the runs; little endian
+	std::vector<uint8_t> image(4 + 8 * (runs + 1));
+	auto put32 = [&](size_t at, uint32_t v) { for (int b = 0; b < 4; b++) image[at + b] = (v >> (8 * b)) & 0xff; };
+	put32(0, runs);
+	for (int i = 0; i < runs; i++)
+	{
+		put32(4 + 8 * i, image.size());
+		put32(8 + 8 * i, stored[i].size());
+		image.insert(image.end(), stored[i].begin(), stored[i].end());
+	}
+
+	auto backing = std::make_shared<RecordingReader>(image);
+	HFSZlibReader reader(backing, size);
+	std::vector<uint8_t> buf(size);
+
+	// Everything, in pieces smaller than a run: one read of the image per compressed run (and the table), and one
+	// per piece in the run that is stored as is
+	size_t pos = 0;
+	while (pos < size)
+	{
+		const int32_t n = std::min({ uint64_t(10000), uint64_t(size - pos), uint64_t(RUN - pos % RUN) }); // reads do not cross runs
+		CHECK(reader.read(buf.data() + pos, n, pos) == n);
+		pos += n;
+	}
+	CHECK(buf == plain);
+	CHECK(backing->reads.size() <= 2 + 2 * runs + 7);
+
+	// Reads from the middle of a run, which skip forward in it, and back
+	backing->reads.clear();
+	for (size_t offset : { size_t(70000), size_t(3000), size_t(RUN + 100), size_t(5 * RUN / 2 + 3) , size_t(200000) })
+	{
+		CHECK(reader.read(buf.data(), 700, offset) == 700);
+		CHECK(memcmp(buf.data(), plain.data() + offset, 700) == 0);
+	}
+	CHECK(backing->reads.size() <= 3 * runs);
+}
+
 int main()
 {
 	testPartialBlocksAreNotCached();
 	testAdjacentBlocksAreMerged();
 	testMergedReadsKeepAdvisedBoundaries();
 	testCompressedRunsAreReadInLargePieces();
+	testHFSZlibReaderReadsLargePieces();
 
 	if (g_failures)
 	{

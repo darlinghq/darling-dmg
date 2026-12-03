@@ -17,6 +17,7 @@ public:
 	virtual void adviseOptimalBlock(uint64_t offset, uint64_t& blockStart, uint64_t& blockEnd) override;
 private:
 	int32_t readRun(int runIndex, void* buf, int32_t count, uint64_t offset);
+	const uint8_t* compressedInput(int runIndex, uint32_t& available);
 	void zlibInit();
 	void zlibExit();
 private:
@@ -27,6 +28,10 @@ private:
 	int m_lastRun = -1;
 	uint64_t m_lastEnd = 0, m_inputPos = 0;
 	bool m_lastUncompressed = false;
+	// Compressed data read from m_reader: part of run m_inputBufferRun, from its byte m_inputBufferStart
+	std::vector<uint8_t> m_inputBuffer;
+	int m_inputBufferRun = -1;
+	uint64_t m_inputBufferStart = 0;
 	std::vector<std::pair<uint32_t,uint32_t>> m_offsets;
 };
 
