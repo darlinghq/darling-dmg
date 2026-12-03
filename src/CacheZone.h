@@ -41,6 +41,7 @@ private:
 	
 	struct CacheEntry
 	{
+		CacheEntry() {} // the data is filled in by store(), not cleared
 		std::list<CacheKey>::iterator itAge;
 		std::array<uint8_t, BLOCK_SIZE> data;
 	};

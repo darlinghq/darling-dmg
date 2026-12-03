@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <tuple>
 
 CacheZone::CacheZone(size_t maxBlocks)
 : m_maxBlocks(maxBlocks)
@@ -17,16 +18,23 @@ void CacheZone::setMaxBlocks(size_t max)
 void CacheZone::store(const std::string& vfile, uint64_t blockId, const uint8_t* data, size_t bytes)
 {
 	CacheKey key = CacheKey(blockId, vfile);
-	CacheEntry entry;
-	std::unordered_map<CacheKey, CacheEntry>::iterator it;
 
 #ifdef DEBUG
 	std::cout << "CacheZone::store(): blockId=" << blockId << ", bytes=" << bytes << std::endl;
 #endif
-	
-	std::copy(data, data+bytes, entry.data.begin());
-	
-	it = m_cache.insert(m_cache.begin(), { key, entry });
+
+	// A block that is cached already holds the same data (the volumes are read-only); it only counts as used now.
+	auto it = m_cache.find(key);
+	if (it != m_cache.end())
+	{
+		m_cacheAge.splice(m_cacheAge.end(), m_cacheAge, it->second.itAge);
+		return;
+	}
+
+	// The data is copied straight into the cache
+	it = m_cache.emplace(std::piecewise_construct, std::forward_as_tuple(key), std::forward_as_tuple()).first;
+	std::copy(data, data+bytes, it->second.data.begin());
+	std::fill(it->second.data.begin() + bytes, it->second.data.end(), 0);
 	m_cacheAge.push_back(key);
 	it->second.itAge = --m_cacheAge.end();
 	
@@ -51,9 +59,7 @@ size_t CacheZone::get(const std::string& vfile, uint64_t blockId, uint8_t* data,
 	maxBytes = std::min(it->second.data.size() - offset, maxBytes);
 	memcpy(data, &it->second.data[offset], maxBytes);
 	
-	m_cacheAge.erase(it->second.itAge);
-	m_cacheAge.push_back(key);
-	it->second.itAge = --m_cacheAge.end();
+	m_cacheAge.splice(m_cacheAge.end(), m_cacheAge, it->second.itAge);
 	m_hits++;
 	
 	return maxBytes;

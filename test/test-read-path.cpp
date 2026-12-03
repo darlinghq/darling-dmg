@@ -298,6 +298,63 @@ static void testHFSZlibReaderReadsLargePieces()
 	CHECK(backing->reads.size() <= 3 * runs);
 }
 
+static bool cached(CacheZone& zone, const char* tag, uint64_t block)
+{
+	uint8_t byte;
+	return zone.get(tag, block, &byte, 0, 1) == 1;
+}
+
+// Storing a block that is cached already changes nothing, except that the block counts as used just now
+static void testStoringACachedBlockOnlyTouchesIt()
+{
+	std::vector<uint8_t> block(CacheZone::BLOCK_SIZE, 0x5a);
+	CacheZone zone(3);
+
+	zone.store("f", 1, block.data(), block.size());
+	zone.store("f", 2, block.data(), block.size());
+	zone.store("f", 3, block.data(), block.size());
+	zone.store("f", 1, block.data(), block.size());
+	zone.store("f", 1, block.data(), block.size());
+	CHECK(zone.size() == 3);
+
+	// 2 is the least recently used block now
+	zone.store("f", 4, block.data(), block.size());
+	CHECK(zone.size() == 3);
+	CHECK(!cached(zone, "f", 2));
+	CHECK(cached(zone, "f", 1));
+	CHECK(cached(zone, "f", 3));
+	CHECK(cached(zone, "f", 4));
+
+	// Reading a block counts as using it too
+	CHECK(cached(zone, "f", 3));
+	zone.store("g", 1, block.data(), block.size());
+	CHECK(!cached(zone, "f", 1));
+	CHECK(cached(zone, "f", 3));
+
+	// Blocks of different files do not mix
+	CHECK(cached(zone, "g", 1));
+	CHECK(!cached(zone, "h", 1));
+}
+
+// A zone gives back what was stored, with a partial block padded by zeros
+static void testStoredDataIsReturned()
+{
+	const std::vector<uint8_t> data = randomData(CacheZone::BLOCK_SIZE);
+	CacheZone zone(10);
+	uint8_t out[CacheZone::BLOCK_SIZE];
+
+	zone.store("f", 7, data.data(), data.size());
+	CHECK(zone.get("f", 7, out, 100, 1000) == 1000);
+	CHECK(memcmp(out, data.data() + 100, 1000) == 0);
+	CHECK(zone.get("f", 7, out, 4000, 1000) == 96);
+	CHECK(memcmp(out, data.data() + 4000, 96) == 0);
+
+	zone.store("f", 8, data.data(), 10);
+	CHECK(zone.get("f", 8, out, 0, CacheZone::BLOCK_SIZE) == CacheZone::BLOCK_SIZE);
+	CHECK(memcmp(out, data.data(), 10) == 0);
+	CHECK(out[10] == 0 && out[CacheZone::BLOCK_SIZE - 1] == 0);
+}
+
 int main()
 {
 	testPartialBlocksAreNotCached();
@@ -305,6 +362,8 @@ int main()
 	testMergedReadsKeepAdvisedBoundaries();
 	testCompressedRunsAreReadInLargePieces();
 	testHFSZlibReaderReadsLargePieces();
+	testStoringACachedBlockOnlyTouchesIt();
+	testStoredDataIsReturned();
 
 	if (g_failures)
 	{
