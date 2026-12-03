@@ -65,6 +65,8 @@ int main(int argc, const char** argv)
 				fuse_opt_add_arg(&args, argv[i]);
 		}
 		fuse_opt_add_arg(&args, "-oro");
+		// The volume is read-only and never changes while mounted, so what the kernel has learned about it stays valid
+		fuse_opt_add_arg(&args, "-okernel_cache,entry_timeout=60,attr_timeout=60");
 		fuse_opt_add_arg(&args, "-s");
 	
 #ifndef BEFORE_MOUNT_EXTRA // the mount helper reports through its stderr, which must only carry errors
