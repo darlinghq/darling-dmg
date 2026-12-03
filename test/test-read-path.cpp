@@ -6,6 +6,11 @@
 #include "CacheZone.h"
 #include "CachedReader.h"
 #include "MemoryReader.h"
+#include "DMGPartition.h"
+#include "dmg.h"
+#include "be.h"
+#include <bzlib.h>
+#include <zlib.h>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -155,11 +160,78 @@ static void testMergedReadsKeepAdvisedBoundaries()
 	}
 }
 
+// Compressed DMG runs are read from the image in large pieces, not a few KB at a time
+static void testCompressedRunsAreReadInLargePieces()
+{
+	const uint32_t runSectors = 2048; // 1 MB uncompressed per run
+	std::vector<uint8_t> plain(2 * runSectors * 512);
+	std::mt19937 gen(777);
+	for (auto& b : plain)
+		b = gen() & 0x0f; // compresses to about half
+
+	std::vector<uint8_t> image;
+	uint64_t compLength[2];
+	{
+		uLongf zlen = compressBound(runSectors * 512);
+		std::vector<uint8_t> z(zlen);
+		CHECK(compress2(z.data(), &zlen, plain.data(), runSectors * 512, 6) == Z_OK);
+		compLength[0] = zlen;
+		image.insert(image.end(), z.begin(), z.begin() + zlen);
+
+		unsigned int blen = runSectors * 512 + runSectors * 512 / 100 + 600;
+		std::vector<uint8_t> b(blen);
+		CHECK(BZ2_bzBuffToBuffCompress(reinterpret_cast<char*>(b.data()), &blen,
+				reinterpret_cast<char*>(plain.data()) + runSectors * 512, runSectors * 512, 9, 0, 0) == BZ_OK);
+		compLength[1] = blen;
+		image.insert(image.end(), b.begin(), b.begin() + blen);
+	}
+	CHECK(compLength[0] > 256*1024 && compLength[1] > 256*1024);
+
+	const size_t tableSize = sizeof(BLKXTable) + 3 * sizeof(BLKXRun);
+	BLKXTable* table = static_cast<BLKXTable*>(operator new(tableSize)); // DMGPartition frees it with operator delete
+	memset(table, 0, tableSize);
+	table->fUDIFBlocksSignature = htobe32(0x6d697368);
+	table->infoVersion = htobe32(1);
+	table->sectorCount = htobe64(2 * runSectors);
+	table->blocksRunCount = htobe32(3);
+	const RunType types[2] = { RunType::Zlib, RunType::Bzip2 };
+	uint64_t compOffset = 0;
+	for (int i = 0; i < 2; i++)
+	{
+		table->runs[i].type = htobe32(uint32_t(types[i]));
+		table->runs[i].sectorStart = htobe64(i * runSectors);
+		table->runs[i].sectorCount = htobe64(runSectors);
+		table->runs[i].compOffset = htobe64(compOffset);
+		table->runs[i].compLength = htobe64(compLength[i]);
+		compOffset += compLength[i];
+	}
+	table->runs[2].type = htobe32(uint32_t(RunType::Terminator));
+	table->runs[2].sectorStart = htobe64(2 * runSectors);
+
+	auto disk = std::make_shared<RecordingReader>(image);
+	DMGPartition partition(disk, table);
+	std::vector<uint8_t> buf(plain.size());
+
+	// Every run is decompressed whole
+	CHECK(partition.read(buf.data(), int32_t(plain.size()), 0) == int32_t(plain.size()));
+	CHECK(buf == plain);
+	CHECK(disk->reads.size() <= (compLength[0] + compLength[1]) / (64*1024) + 4);
+
+	// From the middle of a run
+	disk->reads.clear();
+	CHECK(partition.read(buf.data(), 5000, 100000) == 5000);
+	CHECK(memcmp(buf.data(), plain.data() + 100000, 5000) == 0);
+	CHECK(partition.read(buf.data(), 5000, 1024*1024 + 300000) == 5000);
+	CHECK(memcmp(buf.data(), plain.data() + 1024*1024 + 300000, 5000) == 0);
+	CHECK(disk->reads.size() <= (compLength[0] + compLength[1]) / (64*1024) + 4);
+}
+
 int main()
 {
 	testPartialBlocksAreNotCached();
 	testAdjacentBlocksAreMerged();
 	testMergedReadsKeepAdvisedBoundaries();
+	testCompressedRunsAreReadInLargePieces();
 
 	if (g_failures)
 	{
