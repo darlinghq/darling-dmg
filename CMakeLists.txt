@@ -77,6 +77,11 @@ if (WITH_DMG_TESTS)
 	target_include_directories(DMGPartitionNamesTest PRIVATE src)
 	target_link_libraries(DMGPartitionNamesTest dmg)
 	add_test(NAME DMGPartitionNamesTest COMMAND DMGPartitionNamesTest)
+
+	add_executable(ReadPathTest test/test-read-path.cpp)
+	target_include_directories(ReadPathTest PRIVATE src)
+	target_link_libraries(ReadPathTest dmg)
+	add_test(NAME ReadPathTest COMMAND ReadPathTest)
 endif (WITH_DMG_TESTS)
 
 add_library(dmg SHARED

@@ -126,8 +126,14 @@ void CachedReader::nonCachedRead(void* buf, int32_t count, uint64_t offset)
 		// And start storing everything we've just read into cache
 		while (cachePos < blockEnd)
 		{
-			m_zone->store(m_tag, cachePos / CacheZone::BLOCK_SIZE, &optimalBlockBuffer[cachePos - blockStart],
-					std::min<size_t>(blockEnd-cachePos, CacheZone::BLOCK_SIZE));
+			const size_t bytes = std::min<size_t>(blockEnd-cachePos, CacheZone::BLOCK_SIZE);
+
+			// A block is served from the cache as a whole, so one that only has its first part here, because
+			// the advised block ends inside it, must not be cached: the rest of it would be garbage.
+			if (bytes < CacheZone::BLOCK_SIZE && blockEnd != length())
+				break;
+
+			m_zone->store(m_tag, cachePos / CacheZone::BLOCK_SIZE, &optimalBlockBuffer[cachePos - blockStart], bytes);
 			cachePos += CacheZone::BLOCK_SIZE;
 		}
 
