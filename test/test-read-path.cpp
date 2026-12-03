@@ -73,9 +73,93 @@ static void testPartialBlocksAreNotCached()
 	CHECK(memcmp(buf.data(), data.data() + 140000, 20000) == 0);
 }
 
+// Adjacent default-sized (4 KB) blocks are fetched from the backing reader in one read
+static void testAdjacentBlocksAreMerged()
+{
+	const std::vector<uint8_t> data = randomData(3*1024*1024 + 777);
+	auto backing = std::make_shared<RecordingReader>(data);
+	CacheZone zone(100000);
+	CachedReader reader(backing, &zone, "merged");
+	std::vector<uint8_t> buf(data.size());
+
+	CHECK(reader.read(buf.data(), 128*1024, 0) == 128*1024);
+	CHECK(memcmp(buf.data(), data.data(), 128*1024) == 0);
+	CHECK(backing->reads.size() == 1);
+	CHECK(backing->reads[0].offset == 0 && backing->reads[0].count == 128*1024);
+
+	// Unaligned request: the blocks around it are read, in one piece
+	backing->reads.clear();
+	CHECK(reader.read(buf.data(), 100000, 1000000) == 100000);
+	CHECK(memcmp(buf.data(), data.data() + 1000000, 100000) == 0);
+	CHECK(backing->reads.size() == 1);
+	CHECK(backing->reads[0].offset == 999424 && backing->reads[0].count == 102400);
+
+	// The blocks were cached one by one, so reading them again needs nothing from the backing reader
+	backing->reads.clear();
+	CHECK(reader.read(buf.data(), 4096, 1004096) == 4096);
+	CHECK(memcmp(buf.data(), data.data() + 1004096, 4096) == 0);
+	CHECK(backing->reads.empty());
+
+	// A request of several megabytes is not read in one piece, but in pieces that follow each other
+	CacheZone zone2(100000);
+	CachedReader reader2(backing, &zone2, "large");
+	backing->reads.clear();
+	CHECK(reader2.read(buf.data(), int32_t(data.size()), 0) == int32_t(data.size()));
+	CHECK(memcmp(buf.data(), data.data(), data.size()) == 0);
+	CHECK(backing->reads.size() == 4);
+	uint64_t next = 0;
+	for (const auto& r : backing->reads)
+	{
+		CHECK(r.offset == next);
+		CHECK(r.count > 0 && r.count <= 1024*1024);
+		next += r.count;
+	}
+	CHECK(next == data.size());
+}
+
+// Blocks advised by the backing reader are never cut: every read starts and ends on a block boundary
+static void testMergedReadsKeepAdvisedBoundaries()
+{
+	const uint64_t advised = 150000;
+	const std::vector<uint8_t> data = randomData(1500000);
+	auto backing = std::make_shared<RecordingReader>(data, advised);
+	CacheZone zone(100000);
+	CachedReader reader(backing, &zone, "advised");
+	std::vector<uint8_t> buf(500000);
+
+	CHECK(reader.read(buf.data(), 400000, 120000) == 400000);
+	CHECK(memcmp(buf.data(), data.data() + 120000, 400000) == 0);
+	CHECK(backing->reads.size() == 1);
+	for (const auto& r : backing->reads)
+	{
+		CHECK(r.offset % advised == 0);
+		CHECK((r.offset + r.count) % advised == 0 || r.offset + r.count == data.size());
+	}
+	CHECK(backing->reads[0].offset == 0 && backing->reads[0].count == 600000);
+
+	// More than the cap: split between advised blocks
+	CacheZone zone2(100000);
+	CachedReader reader2(backing, &zone2, "advised2");
+	backing->reads.clear();
+	CHECK(reader2.read(buf.data(), 500000, 0) == 500000);
+	CHECK(backing->reads.size() == 1);
+	std::vector<uint8_t> all(data.size());
+	backing->reads.clear();
+	CHECK(reader2.read(all.data(), int32_t(data.size()), 0) == int32_t(data.size()));
+	CHECK(memcmp(all.data(), data.data(), data.size()) == 0);
+	for (const auto& r : backing->reads)
+	{
+		CHECK(r.offset % advised == 0);
+		CHECK((r.offset + r.count) % advised == 0 || r.offset + r.count == data.size());
+		CHECK(r.count <= 1024*1024);
+	}
+}
+
 int main()
 {
 	testPartialBlocksAreNotCached();
+	testAdjacentBlocksAreMerged();
+	testMergedReadsKeepAdvisedBoundaries();
 
 	if (g_failures)
 	{
