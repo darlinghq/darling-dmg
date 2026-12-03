@@ -15,9 +15,14 @@ void CacheZone::setMaxBlocks(size_t max)
 	evictCache();
 }
 
-void CacheZone::store(const std::string& vfile, uint64_t blockId, const uint8_t* data, size_t bytes)
+uint64_t CacheZone::tagId(const std::string& tag)
 {
-	CacheKey key = CacheKey(blockId, vfile);
+	return m_tags.emplace(tag, m_tags.size()).first->second;
+}
+
+void CacheZone::store(uint64_t tag, uint64_t blockId, const uint8_t* data, size_t bytes)
+{
+	CacheKey key = CacheKey(blockId, tag);
 
 #ifdef DEBUG
 	std::cout << "CacheZone::store(): blockId=" << blockId << ", bytes=" << bytes << std::endl;
@@ -42,9 +47,9 @@ void CacheZone::store(const std::string& vfile, uint64_t blockId, const uint8_t*
 		evictCache();
 }
 
-size_t CacheZone::get(const std::string& vfile, uint64_t blockId, uint8_t* data, size_t offset, size_t maxBytes)
+size_t CacheZone::get(uint64_t tag, uint64_t blockId, uint8_t* data, size_t offset, size_t maxBytes)
 {
-	CacheKey key = CacheKey(blockId, vfile);
+	CacheKey key = CacheKey(blockId, tag);
 	auto it = m_cache.find(key);
 
 #ifdef DEBUG

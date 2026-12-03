@@ -355,6 +355,33 @@ static void testStoredDataIsReturned()
 	CHECK(out[10] == 0 && out[CacheZone::BLOCK_SIZE - 1] == 0);
 }
 
+// Readers with the same tag share what is cached in a zone, readers with different tags do not
+static void testReadersShareCacheByTag()
+{
+	const std::vector<uint8_t> data = randomData(100000);
+	auto backing = std::make_shared<RecordingReader>(data);
+	CacheZone zone(1000);
+	std::vector<uint8_t> buf(data.size());
+
+	CHECK(zone.tagId("a") == zone.tagId("a"));
+	CHECK(zone.tagId("a") != zone.tagId("b"));
+
+	CachedReader first(backing, &zone, "same");
+	CHECK(first.read(buf.data(), int32_t(data.size()), 0) == int32_t(data.size()));
+	CHECK(memcmp(buf.data(), data.data(), data.size()) == 0);
+	CHECK(backing->reads.size() == 1);
+
+	backing->reads.clear();
+	CachedReader second(backing, &zone, "same");
+	CHECK(second.read(buf.data(), int32_t(data.size()), 0) == int32_t(data.size()));
+	CHECK(memcmp(buf.data(), data.data(), data.size()) == 0);
+	CHECK(backing->reads.empty());
+
+	CachedReader other(backing, &zone, "other");
+	CHECK(other.read(buf.data(), int32_t(data.size()), 0) == int32_t(data.size()));
+	CHECK(backing->reads.size() == 1);
+}
+
 int main()
 {
 	testPartialBlocksAreNotCached();
@@ -364,6 +391,7 @@ int main()
 	testHFSZlibReaderReadsLargePieces();
 	testStoringACachedBlockOnlyTouchesIt();
 	testStoredDataIsReturned();
+	testReadersShareCacheByTag();
 
 	if (g_failures)
 	{

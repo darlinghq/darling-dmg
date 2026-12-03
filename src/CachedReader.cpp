@@ -11,7 +11,7 @@
 static const uint64_t MAX_MERGED_READ = 1024*1024;
 
 CachedReader::CachedReader(std::shared_ptr<Reader> reader, CacheZone* zone, const std::string& tag)
-: m_reader(reader), m_zone(zone), m_tag(tag)
+: m_reader(reader), m_zone(zone), m_tag(zone->tagId(tag))
 {
 }
 

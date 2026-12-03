@@ -16,7 +16,7 @@ private:
 private:
 	std::shared_ptr<Reader> m_reader;
 	CacheZone* m_zone;
-	const std::string m_tag;
+	const uint64_t m_tag; // the identifier of the cache tag in the zone
 };
 
 #endif
