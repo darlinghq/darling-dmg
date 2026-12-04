@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <ctime>
 #include "hfsplus.h"
 #include "HFSBTreeNode.h"
@@ -51,6 +52,9 @@ static int caseInsensitiveComparator(const Key* indexKey, const Key* desiredKey)
 private:
 	HFSVolume* m_volume;
 	HFSCatalogNodeID m_hardLinkDirID;
+	// Records found by stat(), by normalised path; emptied when it reaches this many
+	static const size_t MAX_STAT_CACHE_ENTRIES = 65536;
+	std::unordered_map<std::string, HFSPlusCatalogFileOrFolder> m_statCache;
 };
 
 #endif
