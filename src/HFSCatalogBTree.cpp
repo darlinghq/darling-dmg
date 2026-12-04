@@ -234,6 +234,15 @@ int HFSCatalogBTree::stat(std::string path, HFSPlusCatalogFileOrFolder* s)
 	if (!path.empty() && path.compare(path.length()-1, 1, "/") == 0)
 		path = path.substr(0, path.length()-1);
 
+	// The catalog does not change while the volume is open, and one file is looked up by path repeatedly
+	// (attributes, extended attributes, open), each time walking the tree from the root.
+	auto cached = m_statCache.find(path);
+	if (cached != m_statCache.end())
+	{
+		*s = cached->second;
+		return 0;
+	}
+
 	elems.push_back(std::string());
 	split(path, '/', elems);
 
@@ -284,6 +293,10 @@ int HFSCatalogBTree::stat(std::string path, HFSPlusCatalogFileOrFolder* s)
 			last = leafNodeHl;
 	}
 	*s = *last;
+
+	if (m_statCache.size() >= MAX_STAT_CACHE_ENTRIES)
+		m_statCache.clear();
+	m_statCache.emplace(path, *last);
 	
 	//std::cout << "File/folder flags: 0x" << std::hex << s->file.flags << std::endl;
 

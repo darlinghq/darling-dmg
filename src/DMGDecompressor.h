@@ -8,8 +8,14 @@
 class DMGDecompressor
 {
 protected:
-	DMGDecompressor(std::shared_ptr<Reader> reader);
+	// Compressed data is read from the image in pieces of this size, so that a run does not take a read per few KB
+	static const uint32_t DEFAULT_INPUT_BUFFER_SIZE = 64*1024;
+
+	// inputBufferSize is the most that readSome() reads at once
+	DMGDecompressor(std::shared_ptr<Reader> reader, uint32_t inputBufferSize = DEFAULT_INPUT_BUFFER_SIZE);
 	int readSome(char** ptr);
+	// Reads the next count bytes of input in full, and counts them as processed
+	void readExactly(void* buf, uint64_t count);
 	void processed(int bytes);
 	uint64_t readerLength() const { return m_reader->length(); }
 public:
@@ -20,7 +26,8 @@ public:
 private:
 	std::shared_ptr<Reader> m_reader;
 	uint32_t m_pos;
-	char m_buf[8*1024];
+	uint32_t m_bufSize;
+	std::unique_ptr<char[]> m_buf;
 };
 
 #endif

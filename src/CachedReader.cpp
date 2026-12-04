@@ -7,8 +7,11 @@
 
 //#define NO_CACHE
 
+// The most that nonCachedRead() combines from adjacent advised blocks into one read of the backing reader
+static const uint64_t MAX_MERGED_READ = 1024*1024;
+
 CachedReader::CachedReader(std::shared_ptr<Reader> reader, CacheZone* zone, const std::string& tag)
-: m_reader(reader), m_zone(zone), m_tag(tag)
+: m_reader(reader), m_zone(zone), m_tag(zone->tagId(tag))
 {
 }
 
@@ -105,6 +108,20 @@ void CachedReader::nonCachedRead(void* buf, int32_t count, uint64_t offset)
 		if (blockEnd - blockStart > std::numeric_limits<int32_t>::max())
 			throw std::logic_error("Range returned by adviseOptimalBlock() is too large");
 
+		// Backing readers that advise small blocks (4 KB by default) would turn one request into
+		// many small reads. Blocks that follow each other, as far as the request needs them, are
+		// fetched with a single read; the data is cached block by block regardless.
+		while (blockEnd < offset+count)
+		{
+			uint64_t nextStart, nextEnd;
+
+			m_reader->adviseOptimalBlock(blockEnd, nextStart, nextEnd);
+
+			if (nextStart != blockEnd || nextEnd <= blockEnd || nextEnd - blockStart > MAX_MERGED_READ)
+				break;
+			blockEnd = nextEnd;
+		}
+
 		thistime = blockEnd-blockStart;
 		if (thistime > optimalBlockBufferSize)
 		{
@@ -126,8 +143,14 @@ void CachedReader::nonCachedRead(void* buf, int32_t count, uint64_t offset)
 		// And start storing everything we've just read into cache
 		while (cachePos < blockEnd)
 		{
-			m_zone->store(m_tag, cachePos / CacheZone::BLOCK_SIZE, &optimalBlockBuffer[cachePos - blockStart],
-					std::min<size_t>(blockEnd-cachePos, CacheZone::BLOCK_SIZE));
+			const size_t bytes = std::min<size_t>(blockEnd-cachePos, CacheZone::BLOCK_SIZE);
+
+			// A block is served from the cache as a whole, so one that only has its first part here, because
+			// the advised block ends inside it, must not be cached: the rest of it would be garbage.
+			if (bytes < CacheZone::BLOCK_SIZE && blockEnd != length())
+				break;
+
+			m_zone->store(m_tag, cachePos / CacheZone::BLOCK_SIZE, &optimalBlockBuffer[cachePos - blockStart], bytes);
 			cachePos += CacheZone::BLOCK_SIZE;
 		}
 

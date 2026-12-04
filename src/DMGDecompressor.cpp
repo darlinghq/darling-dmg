@@ -13,6 +13,7 @@
 #include <iostream>
 #include "exceptions.h"
 #include <cassert>
+#include <limits>
 
 class DMGDecompressor_Zlib : public DMGDecompressor
 {
@@ -39,22 +40,26 @@ private:
 class DMGDecompressor_ADC : public DMGDecompressor
 {
 public:
-	DMGDecompressor_ADC(std::shared_ptr<Reader> reader) : DMGDecompressor(reader) {}
+	// The ADC decoder is fed (and consumes) whatever it is given a piece at a time, so its input is kept at the former size
+	DMGDecompressor_ADC(std::shared_ptr<Reader> reader) : DMGDecompressor(reader, 8*1024) {}
 	virtual int32_t decompress(void* output, int32_t count, int64_t offset) override;
 };
 
 class DMGDecompressor_LZFSE : public DMGDecompressor
 {
 public:
-	DMGDecompressor_LZFSE(std::shared_ptr<Reader> reader) : DMGDecompressor(reader) {}
+	DMGDecompressor_LZFSE(std::shared_ptr<Reader> reader) : DMGDecompressor(reader, 1) {} // reads its input itself
 	virtual int32_t decompress(void* output, int32_t count, int64_t offset) override;
 private:
 	virtual int32_t decompress(void* output, int32_t outputBytes);
 };
 
-DMGDecompressor::DMGDecompressor(std::shared_ptr<Reader> reader)
+DMGDecompressor::DMGDecompressor(std::shared_ptr<Reader> reader, uint32_t inputBufferSize)
 	: m_reader(reader), m_pos(0)
 {
+	// There is no use for a buffer larger than the compressed data
+	m_bufSize = std::max<uint64_t>(1, std::min<uint64_t>(inputBufferSize, reader->length()));
+	m_buf.reset(new char[m_bufSize]);
 }
 
 DMGDecompressor* DMGDecompressor::create(RunType runType, std::shared_ptr<Reader> reader)
@@ -78,13 +83,29 @@ DMGDecompressor* DMGDecompressor::create(RunType runType, std::shared_ptr<Reader
 
 int DMGDecompressor::readSome(char** ptr)
 {
-	*ptr = m_buf;
-	int rd = m_reader->read(m_buf, sizeof(m_buf), m_pos);
+	*ptr = m_buf.get();
+	int rd = m_reader->read(m_buf.get(), m_bufSize, m_pos);
 	
 	if (rd <= 0)
 		throw io_error("DMGDecompressor cannot read from stream");
 	
 	return rd;
+}
+
+void DMGDecompressor::readExactly(void* buf, uint64_t count)
+{
+	uint64_t done = 0;
+
+	while (done < count)
+	{
+		const int32_t thistime = std::min<uint64_t>(count - done, std::numeric_limits<int32_t>::max());
+		const int32_t rd = m_reader->read(static_cast<char*>(buf) + done, thistime, m_pos + done);
+
+		if (rd <= 0)
+			throw io_error("DMGDecompressor cannot read from stream");
+		done += rd;
+	}
+	processed(count);
 }
 
 void DMGDecompressor::processed(int bytes)
@@ -288,48 +309,17 @@ int32_t DMGDecompressor_ADC::decompress(void* output, int32_t count, int64_t off
 
 int32_t DMGDecompressor_LZFSE::decompress(void* output, int32_t outputBytes)
 {
-	// DMGDecompressor can only read by 8k while compressed length of a LZFSE block can be much bigger
+	// A LZFSE block is decoded from its whole compressed data, which is read in one go
+	const uint64_t inputBytes = readerLength();
+	std::unique_ptr<char[]> input(new char[inputBytes]);
 
-	int32_t done = 0;
-	char* input = nullptr;
-	char *inputBig = nullptr;
-	
-	int inputBytes = readSome(&input);
+	readExactly(input.get(), inputBytes);
 
-	const uint64_t readerTotalSize = readerLength();
-
-	if (inputBytes < readerTotalSize)
-	{
-		inputBig = new char[readerTotalSize];
-		memcpy(inputBig, input, inputBytes);
-
-		processed(inputBytes);
-
-		do
-		{
-			int nextReadBytes = readSome(&input);
-			
-			memcpy(inputBig + inputBytes, input, nextReadBytes);
-
-			inputBytes += nextReadBytes;
-
-			processed(nextReadBytes);
-		} 
-		while (inputBytes < readerTotalSize);
-
-		input = inputBig;
-	}
-
-	size_t out_size = lzfse_decode_buffer((uint8_t *)output, outputBytes, (const uint8_t *)input, inputBytes, nullptr);
+	size_t out_size = lzfse_decode_buffer((uint8_t *)output, outputBytes, (const uint8_t *)input.get(), inputBytes, nullptr);
 
 	if (out_size == 0)
 		throw io_error("DMGDecompressor_LZFSE failed");
 
-	if (inputBig)
-		delete[] inputBig;
-	else
-		processed(inputBytes);
-	
 	return out_size;
 }
 
