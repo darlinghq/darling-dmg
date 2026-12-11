@@ -9,6 +9,7 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 * DMG (UDIF) files containing an Apple Disk Image.
 * Apple Disk Images containing an HFS+/HFSX file system.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
+* Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
@@ -29,6 +30,8 @@ Read only access only.
 | libxml2    |                      | XML (property list) parsing        |
 
 `darling-dmg` requires a C++11-capable compiler, CMake >3.10 and `make` alongside the remaining dependencies mentioned above. Below are common ways to install library dependencies.
+
+Clone recursively to include the APFS reader, or run `git submodule update --init --recursive` before configuring. CMake enables APFS when the bundled source is present on the first configure. For an existing build that has APFS disabled, run `cmake -U APFS_FUSE_SOURCE_DIR -S . -B build` to rediscover the source. Set `APFS_FUSE_SOURCE_DIR` to an external apfs-fuse source directory to use that version, or set it to an empty string to disable APFS.
 
 On Fedora (and derivatives):
 

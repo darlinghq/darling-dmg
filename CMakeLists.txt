@@ -2,7 +2,14 @@ cmake_minimum_required(VERSION 3.13)
 
 project(darling-dmg CXX)
 
-set(APFS_FUSE_SOURCE_DIR "" CACHE PATH "Optional apfs-fuse source tree for read-only APFS")
+set(apfs_source_default "")
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apfs-fuse/ApfsLib/ApfsContainer.cpp")
+	set(apfs_source_default "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apfs-fuse")
+endif ()
+set(APFS_FUSE_SOURCE_DIR "${apfs_source_default}" CACHE PATH "apfs-fuse source tree for read-only APFS, or empty to disable")
+if (APFS_FUSE_SOURCE_DIR AND NOT EXISTS "${APFS_FUSE_SOURCE_DIR}/ApfsLib/ApfsContainer.cpp")
+	message(FATAL_ERROR "APFS_FUSE_SOURCE_DIR must point to an initialized apfs-fuse source tree")
+endif ()
 
 set(dmg_sources
 	src/unichar.cpp

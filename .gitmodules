@@ -1,0 +1,3 @@
+[submodule "third_party/apfs-fuse"]
+	path = third_party/apfs-fuse
+	url = https://github.com/sgan81/apfs-fuse.git
