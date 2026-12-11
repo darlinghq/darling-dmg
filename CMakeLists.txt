@@ -118,6 +118,15 @@ add_library(dmg SHARED
 )
 target_compile_features(dmg PRIVATE cxx_std_11)
 target_link_libraries(dmg -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
+set(APFS_FUSE_SOURCE_DIR "" CACHE PATH "Optional apfs-fuse source tree for read-only APFS")
+if (APFS_FUSE_SOURCE_DIR)
+	add_subdirectory("${APFS_FUSE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/apfs-fuse" EXCLUDE_FROM_ALL)
+	set_target_properties(apfs crypto lzfse PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	target_sources(dmg PRIVATE src/APFSReadOnlyVolume.cpp)
+	target_include_directories(dmg PRIVATE "${APFS_FUSE_SOURCE_DIR}" "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
+	target_compile_definitions(dmg PRIVATE DARLING_DMG_APFS COMPILE_WITH_LZFSE=1)
+	target_link_libraries(dmg apfs)
+endif ()
 install(TARGETS dmg DESTINATION lib)
 
 add_executable(darling-dmg

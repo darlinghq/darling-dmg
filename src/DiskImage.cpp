@@ -1,4 +1,8 @@
 #include "DiskImage.h"
+#include "HFSHighLevelVolume.h"
+#ifdef DARLING_DMG_APFS
+#include "APFSReadOnlyVolume.h"
+#endif
 #include "AppleDisk.h"
 #include "GPTDisk.h"
 #include "DMGDisk.h"
@@ -6,8 +10,23 @@
 #include "exceptions.h"
 #include <string.h>
 
+static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
+{
+	char magic[4];
+	if (reader->read(magic, sizeof(magic), 32) != sizeof(magic) || memcmp(magic, "NXSB", 4) != 0)
+		return false;
+#ifdef DARLING_DMG_APFS
+	image.apfsVolume = openAPFSVolume(reader);
+	return true;
+#else
+	(void)image;
+	throw function_not_implemented_error("APFS volumes are not supported");
+#endif
+}
+
 void openDiskImage(const char* path, DiskImage& image)
 {
+	image = DiskImage{};
 	image.file.reset(new FileReader(path));
 
 	if (DMGDisk::isDMG(image.file))
@@ -18,18 +37,21 @@ void openDiskImage(const char* path, DiskImage& image)
 		image.partitions.reset(new AppleDisk(image.file));
 	else if (HFSVolume::isHFSPlus(image.file))
 	{
-		image.volume.reset(new HFSVolume(image.file));
+		image.hfsVolume.reset(new HFSVolume(image.file));
 		return;
 	}
-	else
+	else {
+		if (openIfAPFS(image.file, image))
+			return;
 		throw function_not_implemented_error("Unsupported file format");
+	}
 
 	const std::vector<PartitionedDisk::Partition>& parts = image.partitions->partitions();
 	for (size_t i = 0; i < parts.size(); i++)
 	{
 		if (parts[i].type == "Apple_HFS" || parts[i].type == "Apple_HFSX")
 		{
-			image.volume.reset(new HFSVolume(image.partitions->readerForPartition(i)));
+			image.hfsVolume.reset(new HFSVolume(image.partitions->readerForPartition(i)));
 			return;
 		}
 	}
@@ -44,13 +66,15 @@ void openDiskImage(const char* path, DiskImage& image)
 		std::shared_ptr<Reader> reader = image.partitions->readerForPartition(i);
 		if (HFSVolume::isHFSPlus(reader))
 		{
-			image.volume.reset(new HFSVolume(reader));
+			image.hfsVolume.reset(new HFSVolume(reader));
 			return;
 		}
+	}
 
-		char magic[4];
-		if (reader->read(magic, sizeof(magic), 32) == sizeof(magic) && memcmp(magic, "NXSB", 4) == 0)
-			throw function_not_implemented_error("APFS volumes are not supported");
+	for (size_t i = 0; i < parts.size(); ++i) {
+		if ((parts[i].type.empty() || parts[i].type == "Apple_APFS") &&
+				openIfAPFS(image.partitions->readerForPartition(i), image))
+			return;
 	}
 
 	throw function_not_implemented_error("No suitable partition found in file");
@@ -74,4 +98,16 @@ std::string partitionScheme(const DiskImage& image)
 			return "GUID_partition_scheme";
 	}
 	return "";
+}
+
+std::string DiskImage::volumeName() const
+{
+	return apfsVolume ? apfsVolume->volumeName() : hfsVolume->volumeName();
+}
+
+std::shared_ptr<ReadOnlyVolume> DiskImage::openVolume() const
+{
+	if (apfsVolume)
+		return apfsVolume;
+	return std::make_shared<HFSHighLevelVolume>(hfsVolume);
 }

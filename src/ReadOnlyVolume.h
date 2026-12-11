@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lubos Dolezel
+
+#ifndef DARLING_DMG_READ_ONLY_VOLUME_H
+#define DARLING_DMG_READ_ONLY_VOLUME_H
+
+#include <map>
+#include <memory>
+#include <string>
+#include <sys/stat.h>
+#include <vector>
+#include "Reader.h"
+
+class ReadOnlyVolume
+{
+public:
+	virtual ~ReadOnlyVolume() = default;
+
+	virtual const char* filesystemKind() const = 0;
+	virtual std::string volumeName() = 0;
+	virtual uint32_t blockSize() const = 0;
+	virtual void usage(uint64_t& totalBytes, uint64_t& freeBytes) const = 0;
+
+	virtual struct stat stat(const std::string& path) = 0;
+	virtual std::map<std::string, struct stat> listDirectory(const std::string& path) = 0;
+	virtual std::shared_ptr<Reader> openFile(const std::string& path) = 0;
+	virtual std::vector<std::string> listXattr(const std::string& path) = 0;
+	virtual std::vector<uint8_t> getXattr(const std::string& path, const std::string& name) = 0;
+};
+
+#endif

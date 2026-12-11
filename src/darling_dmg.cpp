@@ -100,7 +100,7 @@ int darling_dmg_open(const char* path, darling_dmg_image** out)
 	try
 	{
 		openDiskImage(absolute, image->image);
-		image->volumeName = image->image.volume->volumeName();
+		image->volumeName = image->image.volumeName();
 		image->partitionScheme = partitionScheme(image->image);
 		loadLicenses(image);
 	}
