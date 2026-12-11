@@ -135,6 +135,11 @@ add_library(dmg SHARED
 target_compile_features(dmg PRIVATE cxx_std_11)
 target_link_libraries(dmg -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
 if (APFS_FUSE_SOURCE_DIR)
+	# apfs-fuse declares CMake 3.0, whose policy version CMake 4 rejects.
+	if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND
+			(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM OR CMAKE_POLICY_VERSION_MINIMUM VERSION_LESS "3.5"))
+		set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
+	endif ()
 	add_subdirectory("${APFS_FUSE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/apfs-fuse" EXCLUDE_FROM_ALL)
 	set_target_properties(apfs crypto lzfse PROPERTIES POSITION_INDEPENDENT_CODE ON)
 	target_sources(dmg PRIVATE src/APFSReadOnlyVolume.cpp)
