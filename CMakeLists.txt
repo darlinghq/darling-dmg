@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.13)
 
 project(darling-dmg CXX)
 
+set(apfs_source_default "")
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apfs-fuse/ApfsLib/ApfsContainer.cpp")
+	set(apfs_source_default "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apfs-fuse")
+endif ()
+set(APFS_FUSE_SOURCE_DIR "${apfs_source_default}" CACHE PATH "apfs-fuse source tree for read-only APFS, or empty to disable")
+if (APFS_FUSE_SOURCE_DIR AND NOT EXISTS "${APFS_FUSE_SOURCE_DIR}/ApfsLib/ApfsContainer.cpp")
+	message(FATAL_ERROR "APFS_FUSE_SOURCE_DIR must point to an initialized apfs-fuse source tree")
+endif ()
+
 set(dmg_sources
 	src/unichar.cpp
 	src/Reader.cpp
@@ -82,6 +91,13 @@ if (WITH_DMG_TESTS)
 	target_include_directories(ReadPathTest PRIVATE src)
 	target_link_libraries(ReadPathTest dmg)
 	add_test(NAME ReadPathTest COMMAND ReadPathTest)
+
+	if (APFS_FUSE_SOURCE_DIR)
+		add_executable(APFSReadPathTest test/test-apfs-read-path.cpp)
+		target_include_directories(APFSReadPathTest PRIVATE src)
+		target_link_libraries(APFSReadPathTest dmg)
+		add_test(NAME APFSReadPathTest COMMAND APFSReadPathTest "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg")
+	endif ()
 endif (WITH_DMG_TESTS)
 
 add_library(dmg SHARED
@@ -118,6 +134,14 @@ add_library(dmg SHARED
 )
 target_compile_features(dmg PRIVATE cxx_std_11)
 target_link_libraries(dmg -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
+if (APFS_FUSE_SOURCE_DIR)
+	add_subdirectory("${APFS_FUSE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/apfs-fuse" EXCLUDE_FROM_ALL)
+	set_target_properties(apfs crypto lzfse PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	target_sources(dmg PRIVATE src/APFSReadOnlyVolume.cpp)
+	target_include_directories(dmg PRIVATE "${APFS_FUSE_SOURCE_DIR}" "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
+	target_compile_definitions(dmg PRIVATE DARLING_DMG_APFS COMPILE_WITH_LZFSE=1)
+	target_link_libraries(dmg apfs)
+endif ()
 install(TARGETS dmg DESTINATION lib)
 
 add_executable(darling-dmg
@@ -135,6 +159,7 @@ install(TARGETS darling-dmg RUNTIME DESTINATION bin)
 else (NOT DARLING)
 	include(wrap_elf)
 	include(darling_exe)
+	include(darling_static_lib)
 	include(FindPkgConfig)
 
 	add_definitions(-D_FILE_OFFSET_BITS=64 -DCOMPILE_WITH_LZFSE=1)
@@ -160,6 +185,50 @@ else (NOT DARLING)
 	# links the LibreSSL 2.8.3 libcrypto.44, so compile against its headers
 	target_include_directories(darling-dmg BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/external/libressl-2.8.3/include)
 	target_link_libraries(darling-dmg PRIVATE system cxx icucore z bz2 crypto44 xml2 iconv lzfse)
+	if (APFS_FUSE_SOURCE_DIR)
+		# Build the reader directly for the guest. The existing Darling mount
+		# process consumes it in the same address space as the image reader.
+		set(apfs_cpp_sources
+			ApfsLib/ApfsContainer.cpp
+			ApfsLib/ApfsDir.cpp
+			ApfsLib/ApfsNodeMapper.cpp
+			ApfsLib/ApfsNodeMapperBTree.cpp
+			ApfsLib/ApfsVolume.cpp
+			ApfsLib/BlockDumper.cpp
+			ApfsLib/BTree.cpp
+			ApfsLib/CheckPointMap.cpp
+			ApfsLib/Crc32.cpp
+			ApfsLib/Decmpfs.cpp
+			ApfsLib/Device.cpp
+			ApfsLib/DeviceDMG.cpp
+			ApfsLib/DeviceMac.cpp
+			ApfsLib/DeviceSparseImage.cpp
+			ApfsLib/DiskImageFile.cpp
+			ApfsLib/GptPartitionMap.cpp
+			ApfsLib/KeyMgmt.cpp
+			ApfsLib/PList.cpp
+			ApfsLib/Unicode.cpp
+			ApfsLib/Util.cpp
+			Crypto/Aes.cpp
+			Crypto/AesXts.cpp
+			Crypto/Asn1Der.cpp
+			Crypto/Crypto.cpp
+			Crypto/Des.cpp
+			Crypto/Sha1.cpp
+			Crypto/Sha256.cpp
+			Crypto/TripleDes.cpp
+		)
+		list(TRANSFORM apfs_cpp_sources PREPEND "${APFS_FUSE_SOURCE_DIR}/")
+		add_darling_static_library(darling_dmg_apfs FAT SOURCES ${apfs_cpp_sources})
+		target_compile_options(darling_dmg_apfs PRIVATE -fvisibility=hidden)
+		target_include_directories(darling_dmg_apfs PRIVATE
+			"${APFS_FUSE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src/external/lzfse/src"
+		)
+		target_sources(darling-dmg PRIVATE src/APFSReadOnlyVolume.cpp)
+		target_compile_definitions(darling-dmg PRIVATE DARLING_DMG_APFS)
+		target_include_directories(darling-dmg PRIVATE "${APFS_FUSE_SOURCE_DIR}")
+		target_link_libraries(darling-dmg PRIVATE darling_dmg_apfs)
+	endif ()
 	install(TARGETS darling-dmg DESTINATION libexec/darling/usr/lib/darling)
 
 	# Runs the FUSE file system of an attached image (started by libdarling-dmg).

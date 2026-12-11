@@ -14,13 +14,12 @@
 #include "FileReader.h"
 #include "CachedReader.h"
 #include "exceptions.h"
-#include "HFSHighLevelVolume.h"
 #include "DiskImage.h"
 #ifdef DARLING
 #	include "stat_xlate.h"
 #endif
 
-std::unique_ptr<HFSHighLevelVolume> g_volume;
+std::shared_ptr<ReadOnlyVolume> g_volume;
 
 // The volume's name, given to Darling's kernel layer (see volumeAttribute).
 static std::string g_volumeName;
@@ -106,10 +105,10 @@ void openDisk(const char* path)
 	static DiskImage image;
 
 	openDiskImage(path, image);
-	g_volume.reset(new HFSHighLevelVolume(image.volume));
-	g_volumeName = image.volume->volumeName();
-	g_blockSize = image.volume->blockSize();
-	image.volume->usage(g_totalBytes, g_freeBytes);
+	g_volume = image.openVolume();
+	g_volumeName = g_volume->volumeName();
+	g_blockSize = g_volume->blockSize();
+	g_volume->usage(g_totalBytes, g_freeBytes);
 }
 
 static int handle_exceptions_bsd(std::function<int()> func);
@@ -273,7 +272,7 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 	if (strcmp(name, "darling.volume.name") == 0)
 		value = g_volumeName.c_str();
 	else if (strcmp(name, "darling.volume.kind") == 0)
-		value = "hfs";
+		value = g_volume->filesystemKind();
 	else
 		return false;
 

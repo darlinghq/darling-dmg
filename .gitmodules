@@ -1,0 +1,3 @@
+[submodule "third_party/apfs-fuse"]
+	path = third_party/apfs-fuse
+	url = ../apfs-fuse.git
