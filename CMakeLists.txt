@@ -91,6 +91,13 @@ if (WITH_DMG_TESTS)
 	target_include_directories(ReadPathTest PRIVATE src)
 	target_link_libraries(ReadPathTest dmg)
 	add_test(NAME ReadPathTest COMMAND ReadPathTest)
+
+	if (APFS_FUSE_SOURCE_DIR)
+		add_executable(APFSReadPathTest test/test-apfs-read-path.cpp)
+		target_include_directories(APFSReadPathTest PRIVATE src)
+		target_link_libraries(APFSReadPathTest dmg)
+		add_test(NAME APFSReadPathTest COMMAND APFSReadPathTest "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg")
+	endif ()
 endif (WITH_DMG_TESTS)
 
 add_library(dmg SHARED
