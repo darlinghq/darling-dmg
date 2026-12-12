@@ -7,7 +7,6 @@
 #include <stdexcept>
 #include <limits>
 #include <functional>
-#include "HFSVolume.h"
 #include "AppleDisk.h"
 #include "GPTDisk.h"
 #include "DMGDisk.h"
@@ -96,7 +95,7 @@ void showHelp(const char* argv0)
 {
 	std::cerr << "Usage: " << argv0 << " <file> <mount-point> [fuse args]\n\n";
 	std::cerr << ".DMG files and raw disk images can be mounted.\n";
-	std::cerr << argv0 << " automatically selects the first HFS+/HFSX partition.\n";
+	std::cerr << argv0 << " mounts HFS, HFS+, HFSX, and APFS (when enabled).\n";
 }
 
 
@@ -160,6 +159,18 @@ static int handle_exceptions_bsd(std::function<int()> func)
 	{
 		std::cerr << e.what() << std::endl;
 		return -EPERM;
+	}
+	catch (const not_a_directory_error&)
+	{
+		return -ENOTDIR;
+	}
+	catch (const is_a_directory_error&)
+	{
+		return -EISDIR;
+	}
+	catch (const attribute_too_large_error&)
+	{
+		return -E2BIG;
 	}
 	catch (const std::logic_error& e)
 	{
@@ -311,12 +322,13 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 		if (vlen < data.size())
 			return -ERANGE;
 
-		memcpy(value, &data[0], data.size());
+		if (!data.empty())
+			memcpy(value, data.data(), data.size());
 		return data.size();
 	});
 }
 
-// The volume's size and free space in its own allocation blocks, as macOS reports an HFS+ volume.
+// The volume's size and free space in its own allocation blocks.
 int hfs_statfs(const char* path, struct statvfs* st)
 {
 	memset(st, 0, sizeof(*st));
@@ -354,7 +366,8 @@ int hfs_listxattr(const char* path, char* buffer, size_t size)
 		if (size < output.size())
 			return -ERANGE;
 
-		memcpy(buffer, &output[0], output.size());
+		if (!output.empty())
+			memcpy(buffer, output.data(), output.size());
 		return output.size();
 	});
 }

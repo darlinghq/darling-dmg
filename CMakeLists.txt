@@ -39,6 +39,10 @@ set(dmg_sources
 	src/CachedReader.cpp
 
 	src/HFSHighLevelVolume.cpp
+	src/HFSReadOnlyVolume.cpp
+	src/ClassicHFSBTree.cpp
+	src/ClassicHFSStorage.cpp
+	src/ClassicHFSVolume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
 	src/MountPointName.cpp
@@ -92,6 +96,23 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(ReadPathTest dmg)
 	add_test(NAME ReadPathTest COMMAND ReadPathTest)
 
+	add_executable(ClassicHFSBTreeTest test/test-classic-hfs-btree.cpp)
+	target_include_directories(ClassicHFSBTreeTest PRIVATE src)
+	target_link_libraries(ClassicHFSBTreeTest dmg)
+	add_test(NAME ClassicHFSBTreeTest COMMAND ClassicHFSBTreeTest)
+
+	add_executable(ClassicHFSStorageTest test/test-classic-hfs-storage.cpp)
+	target_include_directories(ClassicHFSStorageTest PRIVATE src)
+	target_link_libraries(ClassicHFSStorageTest dmg)
+	add_test(NAME ClassicHFSStorageTest COMMAND ClassicHFSStorageTest)
+
+	add_executable(ClassicHFSReadPathTest test/test-classic-hfs-read-path.cpp)
+	target_include_directories(ClassicHFSReadPathTest PRIVATE src)
+	target_link_libraries(ClassicHFSReadPathTest dmg)
+	add_test(NAME ClassicHFSReadPathTest COMMAND ClassicHFSReadPathTest
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz"
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
+
 	if (APFS_FUSE_SOURCE_DIR)
 		add_executable(APFSReadPathTest test/test-apfs-read-path.cpp)
 		target_include_directories(APFSReadPathTest PRIVATE src)
@@ -100,38 +121,7 @@ if (WITH_DMG_TESTS)
 	endif ()
 endif (WITH_DMG_TESTS)
 
-add_library(dmg SHARED
-	src/unichar.cpp
-	src/Reader.cpp
-	src/FileReader.cpp
-	src/HFSVolume.cpp
-	src/AppleDisk.cpp
-	src/SubReader.cpp
-	src/HFSBTree.cpp
-	src/HFSFork.cpp
-	src/HFSCatalogBTree.cpp
-	src/HFSExtentsOverflowBTree.cpp
-	src/HFSAttributeBTree.cpp
-
-	src/DMGDisk.cpp
-	src/DMGPartition.cpp
-	src/DMGDecompressor.cpp
-	src/adc.cpp
-	src/HFSZlibReader.cpp
-	src/MemoryReader.cpp
-
-	src/GPTDisk.cpp
-	
-	src/MacBinary.cpp
-	src/ResourceFork.cpp
-	src/CacheZone.cpp
-	src/CachedReader.cpp
-
-	src/HFSHighLevelVolume.cpp
-	src/DiskImage.cpp
-	src/LicenseAgreement.cpp
-	src/MountPointName.cpp
-)
+add_library(dmg SHARED ${dmg_sources})
 target_compile_features(dmg PRIVATE cxx_std_11)
 target_link_libraries(dmg -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
 if (APFS_FUSE_SOURCE_DIR)

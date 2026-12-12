@@ -7,9 +7,12 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 ## Supported file types
 
 * DMG (UDIF) files containing an Apple Disk Image.
-* Apple Disk Images containing an HFS+/HFSX file system.
+* Apple Disk Images containing a classic HFS (Mac OS Standard), HFS+, or HFSX file system.
+* Raw classic HFS volumes and classic HFS partitions in disks with an Apple Partition Map.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
 * Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
+
+The classic HFS reader interprets names as MacRoman and timestamps as UTC wall time.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
@@ -59,7 +62,9 @@ darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 
 ### Accessing resource forks
 
-Resource forks are available via xattrs (extended attributes) or preferably under the name ````/original/filename#..namedfork#rsrc````.
+HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`.
+
+For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an on-demand AppleDouble companion at `/original/._filename`. This requires Darling's AppleDouble xattr fallback. If that path already belongs to a catalog entry or exceeds the filesystem's filename limit, use the literal resource fork path.
 
 ### Reusability
 

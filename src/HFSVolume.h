@@ -32,7 +32,7 @@ public:
 	inline CacheZone* getFileZone() { return &m_fileZone; }
 	inline CacheZone* getBtreeZone() { return &m_btreeZone; }
 private:
-	void processEmbeddedHFSPlus(HFSMasterDirectoryBlock* block);
+	void processEmbeddedHFSPlus(const HFSMasterDirectoryBlock& block);
 private:
 	std::shared_ptr<Reader> m_reader;
 	std::shared_ptr<Reader> m_embeddedReader;

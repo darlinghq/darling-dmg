@@ -3,14 +3,16 @@
 #include <cstring>
 #include <cstdio>
 #include "HFSAttributeBTree.h"
+#include "HFSFork.h"
 #include "HFSZlibReader.h"
 #include "MemoryReader.h"
 #include "ResourceFork.h"
 #include "exceptions.h"
 #include "decmpfs.h"
+#include <utility>
 #include <assert.h>
 
-static const char* RESOURCE_FORK_SUFFIX = "#..namedfork#rsrc";
+static const char RESOURCE_FORK_SUFFIX[] = "#..namedfork#rsrc";
 static const char* XATTR_RESOURCE_FORK = "com.apple.ResourceFork";
 static const char* XATTR_FINDER_INFO = "com.apple.FinderInfo";
 
@@ -58,7 +60,7 @@ std::map<std::string, struct stat> HFSHighLevelVolume::listDirectory(const std::
 	return rv;
 }
 
-struct stat HFSHighLevelVolume::stat(const std::string& path)
+struct stat HFSHighLevelVolume::statPath(const std::string& path)
 {
 	HFSPlusCatalogFileOrFolder ff;
 	std::string spath = path;
@@ -100,7 +102,7 @@ void HFSHighLevelVolume::hfs_nativeToStat_decmpfs(const HFSPlusCatalogFileOrFold
 	}
 }
 
-std::shared_ptr<Reader> HFSHighLevelVolume::openFile(const std::string& path)
+std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 {
 	std::shared_ptr<Reader> file;
 	std::string spath = path;
@@ -116,18 +118,18 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openFile(const std::string& path)
 
 	if (!resourceFork)
 	{
-		// stat
 		rv = m_tree->stat(spath.c_str(), &ff);
+		if (rv != 0)
+			throw file_not_found_error(path);
 		compressed = ff.file.permissions.ownerFlags & HFS_PERM_OFLAG_COMPRESSED;
 	}
-
-	if (rv != 0)
-		throw file_not_found_error(path);
 
 	if (!compressed)
 	{
 		rv = m_tree->openFile(spath.c_str(), file, resourceFork);
 
+		if (rv == -EISDIR)
+			throw is_a_directory_error(path);
 		if (rv != 0)
 			throw file_not_found_error(path);
 	}
@@ -216,6 +218,30 @@ void getXattrFinderInfo(const HFSPlusCatalogFileOrFolder& ff, uint8_t buf[32])
 	}
 }
 
+static uint64_t visibleResourceForkSize(const HFSPlusCatalogFileOrFolder& entry)
+{
+	if (be(entry.file.recordType) != RecordType::kHFSPlusFileRecord ||
+			(entry.file.permissions.ownerFlags & HFS_PERM_OFLAG_COMPRESSED))
+		return 0;
+	return be(entry.file.resourceFork.logicalSize);
+}
+
+std::shared_ptr<Reader> HFSHighLevelVolume::resourceFork(const HFSPlusCatalogFile& file)
+{
+	auto fork = std::make_shared<HFSFork>(m_volume.get(), file.resourceFork, be(file.fileID), true);
+	// HFSFork borrows HFSVolume. A sidecar handle can outlive the high-level volume.
+	auto owner = std::make_shared<std::pair<std::shared_ptr<HFSVolume>, std::shared_ptr<Reader>>>(m_volume, fork);
+	return std::shared_ptr<Reader>(owner, fork.get());
+}
+
+std::shared_ptr<Reader> HFSHighLevelVolume::resourceFork(const std::string& path)
+{
+	HFSPlusCatalogFileOrFolder entry;
+	if (m_tree->stat(path, &entry) != 0 || !visibleResourceForkSize(entry))
+		return nullptr;
+	return resourceFork(entry.file);
+}
+
 std::vector<std::string> HFSHighLevelVolume::listXattr(const std::string& path)
 {
 	std::vector<std::string> output;
@@ -234,10 +260,9 @@ std::vector<std::string> HFSHighLevelVolume::listXattr(const std::string& path)
 	if (  memcmp(buf, zero, 32) != 0 )  // push FinderInfo only is non zero
 		output.push_back(XATTR_FINDER_INFO);
 
-	// Push ressource fork only if there is one
-	if (be(ff.folder.recordType) == RecordType::kHFSPlusFileRecord  &&  ff.file.resourceFork.logicalSize != 0  &&  !(ff.file.permissions.ownerFlags & HFS_PERM_OFLAG_COMPRESSED)) {
+	const uint64_t resourceSize = visibleResourceForkSize(ff);
+	if (resourceSize && resourceSize <= MaxResourceXattr)
 		output.push_back(XATTR_RESOURCE_FORK);
-	}
 
 	if (m_volume->attributes())
 	{
@@ -261,21 +286,14 @@ std::vector<uint8_t> HFSHighLevelVolume::getXattr(const std::string& path, const
 
 	if (name == XATTR_RESOURCE_FORK)
 	{
-		std::shared_ptr<Reader> file;
-
-		rv = m_tree->openFile(spath.c_str(), file, true);
-		if (rv == -EISDIR)
-			throw operation_not_permitted_error();
-		if (rv < 0)
+		HFSPlusCatalogFileOrFolder entry;
+		if (m_tree->stat(spath, &entry) != 0)
 			throw file_not_found_error(path);
-			
-		if (file->length() == 0)
+		if (be(entry.file.recordType) != RecordType::kHFSPlusFileRecord)
+			throw operation_not_permitted_error();
+		if (!visibleResourceForkSize(entry))
 			throw attribute_not_found_error();
-
-		rv = std::min<int>(std::numeric_limits<int>::max(), file->length());
-		output.resize(rv);
-
-		file->read(&output[0], rv, 0);
+		return readResourceForkXattr(spath, resourceFork(entry.file));
 	}
 	else if (name == XATTR_FINDER_INFO)
 	{
