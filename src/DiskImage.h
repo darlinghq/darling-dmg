@@ -3,17 +3,15 @@
 #include <memory>
 #include "Reader.h"
 #include "PartitionedDisk.h"
-#include "HFSVolume.h"
 #include "ReadOnlyVolume.h"
 
-// An opened disk image: a UDIF image, a GPT or Apple partition map disk, or a bare HFS+ volume,
+// An opened disk image: a UDIF image, a GPT or Apple partition map disk, or a bare volume,
 // and the first supported volume in it.
 struct DiskImage
 {
 	std::shared_ptr<Reader> file;
-	std::unique_ptr<PartitionedDisk> partitions;
-	std::shared_ptr<HFSVolume> hfsVolume;
-	std::shared_ptr<ReadOnlyVolume> apfsVolume;
+	std::shared_ptr<PartitionedDisk> partitions;
+	std::shared_ptr<ReadOnlyVolume> volume;
 
 	std::string volumeName() const;
 	std::shared_ptr<ReadOnlyVolume> openVolume() const;

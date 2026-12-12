@@ -45,4 +45,22 @@ public:
 	virtual const char* what() const noexcept override { return "Operation not permitted (1)"; }
 };
 
+class not_a_directory_error : public std::runtime_error
+{
+public:
+	using std::runtime_error::runtime_error;
+};
+
+class is_a_directory_error : public std::runtime_error
+{
+public:
+	using std::runtime_error::runtime_error;
+};
+
+class attribute_too_large_error : public std::runtime_error
+{
+public:
+	using std::runtime_error::runtime_error;
+};
+
 #endif

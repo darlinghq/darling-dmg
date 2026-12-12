@@ -7,9 +7,12 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 ## Supported file types
 
 * DMG (UDIF) files containing an Apple Disk Image.
-* Apple Disk Images containing an HFS+/HFSX file system.
+* Apple Disk Images containing a classic HFS (Mac OS Standard), HFS+, or HFSX file system.
+* Raw classic HFS volumes and classic HFS partitions in disks with an Apple Partition Map.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
 * Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
+
+The classic HFS reader interprets names as MacRoman and timestamps as UTC wall time. It exposes Finder information and resource forks as `com.apple.FinderInfo` and `com.apple.ResourceFork`. Resource forks larger than 64 KiB can be read through the corresponding `#..namedfork#rsrc` file.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 

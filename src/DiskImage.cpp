@@ -1,4 +1,5 @@
 #include "DiskImage.h"
+#include "ClassicHFSVolume.h"
 #include "HFSHighLevelVolume.h"
 #ifdef DARLING_DMG_APFS
 #include "APFSReadOnlyVolume.h"
@@ -7,8 +8,50 @@
 #include "GPTDisk.h"
 #include "DMGDisk.h"
 #include "FileReader.h"
+#include "be.h"
 #include "exceptions.h"
 #include <string.h>
+
+static std::shared_ptr<Reader> partitionReader(const DiskImage& image, size_t index)
+{
+	// A UDIF partition reader borrows the disk's cache.
+	struct OwnedPartition
+	{
+		std::shared_ptr<PartitionedDisk> disk;
+		std::shared_ptr<Reader> reader;
+	};
+	auto owner = std::make_shared<OwnedPartition>();
+	owner->disk = image.partitions;
+	owner->reader = owner->disk->readerForPartition(index);
+	return std::shared_ptr<Reader>(owner, owner->reader.get());
+}
+
+static std::shared_ptr<ReadOnlyVolume> openIfHFS(const std::shared_ptr<Reader>& reader)
+{
+	// Both the HFS Plus volume header and the classic MDB start at byte 1024.
+	uint8_t header[sizeof(HFSPlusVolumeHeader)];
+	const auto length = reader->read(header, sizeof(header), 1024);
+	uint16_t signature;
+	if (length < int32_t(sizeof(signature)))
+		return nullptr;
+	memcpy(&signature, header, sizeof(signature));
+	signature = be(signature);
+	if (signature == HFS_SIGNATURE)
+	{
+		HFSMasterDirectoryBlock mdb;
+		if (length < int32_t(sizeof(mdb)))
+			throw io_error("Truncated HFS master directory block");
+		memcpy(&mdb, header, sizeof(mdb));
+		signature = be(mdb.drEmbedSigWord);
+		if (signature != HFSP_SIGNATURE && signature != HFSX_SIGNATURE)
+			return openClassicHFSVolume(reader);
+	}
+	if (signature != HFSP_SIGNATURE && signature != HFSX_SIGNATURE)
+		return nullptr;
+	if (length != int32_t(sizeof(header)))
+		throw io_error("Truncated HFS+/HFSX volume header");
+	return std::make_shared<HFSHighLevelVolume>(std::make_shared<HFSVolume>(reader));
+}
 
 static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
 {
@@ -16,7 +59,7 @@ static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
 	if (reader->read(magic, sizeof(magic), 32) != sizeof(magic) || memcmp(magic, "NXSB", 4) != 0)
 		return false;
 #ifdef DARLING_DMG_APFS
-	image.apfsVolume = openAPFSVolume(reader);
+	image.volume = openAPFSVolume(reader);
 	return true;
 #else
 	(void)image;
@@ -35,13 +78,10 @@ void openDiskImage(const char* path, DiskImage& image)
 		image.partitions.reset(new GPTDisk(image.file));
 	else if (AppleDisk::isAppleDisk(image.file))
 		image.partitions.reset(new AppleDisk(image.file));
-	else if (HFSVolume::isHFSPlus(image.file))
+	else
 	{
-		image.hfsVolume.reset(new HFSVolume(image.file));
-		return;
-	}
-	else {
-		if (openIfAPFS(image.file, image))
+		image.volume = openIfHFS(image.file);
+		if (image.volume || openIfAPFS(image.file, image))
 			return;
 		throw function_not_implemented_error("Unsupported file format");
 	}
@@ -51,29 +91,28 @@ void openDiskImage(const char* path, DiskImage& image)
 	{
 		if (parts[i].type == "Apple_HFS" || parts[i].type == "Apple_HFSX")
 		{
-			image.hfsVolume.reset(new HFSVolume(image.partitions->readerForPartition(i)));
+			image.volume = openIfHFS(partitionReader(image, i));
+			if (!image.volume)
+				throw io_error("Invalid HFS volume header");
 			return;
 		}
 	}
 
-	// A partition whose name carries no type (a single "Whole_Disk" entry, say) is identified by its contents:
-	// an HFS+/HFSX volume header at byte 1024 (TN1150), or an APFS container superblock ("NXSB" at byte 32).
+	// A partition whose name carries no type (such as Whole_Disk) is identified by its contents.
 	for (size_t i = 0; i < parts.size(); i++)
 	{
 		if (!parts[i].type.empty())
 			continue;
 
-		std::shared_ptr<Reader> reader = image.partitions->readerForPartition(i);
-		if (HFSVolume::isHFSPlus(reader))
-		{
-			image.hfsVolume.reset(new HFSVolume(reader));
+		image.volume = openIfHFS(partitionReader(image, i));
+		if (image.volume)
 			return;
-		}
 	}
 
-	for (size_t i = 0; i < parts.size(); ++i) {
+	for (size_t i = 0; i < parts.size(); ++i)
+	{
 		if ((parts[i].type.empty() || parts[i].type == "Apple_APFS") &&
-				openIfAPFS(image.partitions->readerForPartition(i), image))
+				openIfAPFS(partitionReader(image, i), image))
 			return;
 	}
 
@@ -102,12 +141,10 @@ std::string partitionScheme(const DiskImage& image)
 
 std::string DiskImage::volumeName() const
 {
-	return apfsVolume ? apfsVolume->volumeName() : hfsVolume->volumeName();
+	return volume->volumeName();
 }
 
 std::shared_ptr<ReadOnlyVolume> DiskImage::openVolume() const
 {
-	if (apfsVolume)
-		return apfsVolume;
-	return std::make_shared<HFSHighLevelVolume>(hfsVolume);
+	return volume;
 }

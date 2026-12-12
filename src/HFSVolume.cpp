@@ -1,4 +1,5 @@
 #include "HFSVolume.h"
+#include <cstring>
 #include <stdexcept>
 #include "be.h"
 #include "HFSFork.h"
@@ -19,7 +20,8 @@ HFSVolume::HFSVolume(std::shared_ptr<Reader> reader)
 	
 	if (be(m_header.signature) == HFS_SIGNATURE)
 	{
-		HFSMasterDirectoryBlock* block = reinterpret_cast<HFSMasterDirectoryBlock*>(&m_header);
+		HFSMasterDirectoryBlock block;
+		std::memcpy(&block, &m_header, sizeof(block));
 		processEmbeddedHFSPlus(block);
 	}
 	
@@ -43,16 +45,25 @@ HFSVolume::~HFSVolume()
 	//delete m_embeddedReader;
 }
 
-void HFSVolume::processEmbeddedHFSPlus(HFSMasterDirectoryBlock* block)
+void HFSVolume::processEmbeddedHFSPlus(const HFSMasterDirectoryBlock& block)
 {
-	uint32_t blockSize = be(block->drAlBlkSiz);
+	uint32_t blockSize = be(block.drAlBlkSiz);
 	uint64_t offset, length;
 
-	if (be(block->drEmbedSigWord) != HFSP_SIGNATURE && be(block->drEmbedSigWord) != HFSX_SIGNATURE)
+	if (be(block.drEmbedSigWord) != HFSP_SIGNATURE && be(block.drEmbedSigWord) != HFSX_SIGNATURE)
 		throw function_not_implemented_error("Original HFS is not supported");
 
-	offset = blockSize * be(block->drEmbedExtent.startBlock) + 512 * be(block->drAlBlSt);
-	length = blockSize * be(block->drEmbedExtent.blockCount);
+	const uint32_t firstBlock = be(block.drEmbedExtent.startBlock);
+	const uint32_t blocks = be(block.drEmbedExtent.blockCount);
+	const uint32_t totalBlocks = be(block.drNmAlBlks);
+	if (!blockSize || blockSize % 512 != 0 || firstBlock + blocks > totalBlocks)
+		throw io_error("Invalid HFS wrapper extent");
+
+	offset = uint64_t(blockSize) * firstBlock + 512ULL * be(block.drAlBlSt);
+	length = uint64_t(blockSize) * blocks;
+	const uint64_t imageLength = m_reader->length();
+	if (length < 1024 + sizeof(m_header) || offset > imageLength || length > imageLength - offset)
+		throw io_error("HFS wrapper extent is outside the volume");
 	
 #ifdef DEBUG
 	std::cout << "HFS+ partition is embedded at offset: " << offset << ", length: " << length << std::endl;
@@ -61,7 +72,8 @@ void HFSVolume::processEmbeddedHFSPlus(HFSMasterDirectoryBlock* block)
 	m_embeddedReader.reset(new SubReader(m_reader, offset, length));
 	m_reader = m_embeddedReader;
 	
-	m_reader->read(&m_header, sizeof(m_header), 1024);
+	if (m_reader->read(&m_header, sizeof(m_header), 1024) != sizeof(m_header))
+		throw io_error("Cannot read embedded HFS+/HFSX volume header");
 }
 
 bool HFSVolume::isHFSPlus(std::shared_ptr<Reader> reader)
@@ -72,8 +84,9 @@ bool HFSVolume::isHFSPlus(std::shared_ptr<Reader> reader)
 	
 	if (be(header.signature) == HFS_SIGNATURE)
 	{
-		HFSMasterDirectoryBlock* block = reinterpret_cast<HFSMasterDirectoryBlock*>(&header);
-		return be(block->drEmbedSigWord) == HFSP_SIGNATURE || be(block->drEmbedSigWord) == HFSX_SIGNATURE;
+		HFSMasterDirectoryBlock block;
+		std::memcpy(&block, &header, sizeof(block));
+		return be(block.drEmbedSigWord) == HFSP_SIGNATURE || be(block.drEmbedSigWord) == HFSX_SIGNATURE;
 	}
 	
 	return be(header.signature) == HFSP_SIGNATURE || be(header.signature) == HFSX_SIGNATURE;

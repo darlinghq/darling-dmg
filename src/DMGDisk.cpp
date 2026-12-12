@@ -110,8 +110,7 @@ bool DMGDisk::loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetP
 	for (int i = 0; i < nodes->nodeNr; i++)
 	{
 		xmlXPathObjectPtr xpathObj;
-		Partition part;
-		BLKXTable* table;
+		Partition part{};
 
 		if (nodes->nodeTab[i]->type != XML_ELEMENT_NODE)
 			continue;
@@ -129,22 +128,23 @@ bool DMGDisk::loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetP
 		}
 
 		if (!xpathObj || !xpathObj->stringval)
+		{
+			xmlXPathFreeObject(xpathObj);
 			throw io_error("Invalid XML data, partition Name key not found");
-		
-		table = loadBLKXTableForPartition(i);
-		
-		if (table)
+		}
+
+		if (BLKXTable* table = loadBLKXTableForPartition(i))
 		{
 			part.offset = be(table->firstSectorNumber) * 512;
 			part.size = be(table->sectorCount) * 512;
+			operator delete(table); // Allocated with operator new(size) in loadBLKXTableForPartition.
 		}
 
-		if (!parseNameAndType((const char*) xpathObj->stringval, part.name, part.type) && m_partitions.empty())
+		const bool parsed = parseNameAndType((const char*) xpathObj->stringval, part.name, part.type);
+		xmlXPathFreeObject(xpathObj);
+		if (!parsed && m_partitions.empty())
 			return false;
 		m_partitions.push_back(part);
-
-		xmlXPathFreeObject(xpathObj);
-		//delete table;
 	}
 	
 	return true;
