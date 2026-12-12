@@ -2,6 +2,7 @@
 
 #include "ClassicHFSVolume.h"
 #include "ClassicHFSStorage.h"
+#include "HFSReadOnlyVolume.h"
 #include "be.h"
 #include "exceptions.h"
 #include <algorithm>
@@ -20,7 +21,6 @@ namespace
 constexpr size_t MaxNameLength = 31;
 constexpr uint32_t RootParentID = 1;
 constexpr uint32_t RootID = 2;
-constexpr size_t MaxResourceXattr = 64 * 1024;
 const char ResourceSuffix[] = "#..namedfork#rsrc";
 const char FinderInfoAttribute[] = "com.apple.FinderInfo";
 const char ResourceForkAttribute[] = "com.apple.ResourceFork";
@@ -240,7 +240,7 @@ struct stat entryStat(const Entry& entry, bool resource)
 	return result;
 }
 
-class Volume final : public ReadOnlyVolume
+class Volume final : public HFSReadOnlyVolume
 {
 public:
 	explicit Volume(std::shared_ptr<Reader> reader)
@@ -268,7 +268,7 @@ public:
 		freeBytes = uint64_t(m_storage.freeBlocks()) * blockSize();
 	}
 
-	struct stat stat(const std::string& path) override
+	struct stat statPath(const std::string& path) override
 	{
 		const auto found = resolve(path);
 		return entryStat(found.entry, found.resource);
@@ -300,7 +300,7 @@ public:
 		return output;
 	}
 
-	std::shared_ptr<Reader> openFile(const std::string& path) override
+	std::shared_ptr<Reader> openPath(const std::string& path) override
 	{
 		const auto found = resolve(path);
 		if (found.entry.directory)
@@ -314,7 +314,7 @@ public:
 		std::vector<std::string> names;
 		if (entry.hasFinderInfo())
 			names.emplace_back(FinderInfoAttribute);
-		if (entry.resourceFork.logicalSize)
+		if (entry.resourceFork.logicalSize && entry.resourceFork.logicalSize <= MaxResourceXattr)
 			names.emplace_back(ResourceForkAttribute);
 		return names;
 	}
@@ -326,17 +326,19 @@ public:
 			return {entry.finderInfo.begin(), entry.finderInfo.end()};
 		if (name != ResourceForkAttribute || !entry.resourceFork.logicalSize)
 			throw attribute_not_found_error();
-		if (entry.resourceFork.logicalSize > MaxResourceXattr)
-			throw attribute_too_large_error(path);
-
 		const auto reader = m_storage.openFork(entry.cnid, true, entry.resourceFork);
-		std::vector<uint8_t> data(entry.resourceFork.logicalSize);
-		if (reader->read(data.data(), data.size(), 0) != int32_t(data.size()))
-			throw io_error("Short classic HFS resource fork read");
-		return data;
+		return readResourceForkXattr(path, reader);
 	}
 
 private:
+	std::shared_ptr<Reader> resourceFork(const std::string& path) override
+	{
+		const auto found = resolve(path);
+		if (found.resource || found.entry.directory || !found.entry.resourceFork.logicalSize)
+			return nullptr;
+		return m_storage.openFork(found.entry.cnid, true, found.entry.resourceFork);
+	}
+
 	template<typename Visitor>
 	void visitEntries(uint32_t parent, const Visitor& visit) const
 	{

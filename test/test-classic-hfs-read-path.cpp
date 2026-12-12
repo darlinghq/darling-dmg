@@ -221,6 +221,7 @@ Bytes read(const std::shared_ptr<Reader>& fork, size_t count, uint64_t offset)
 // must reach the inner catalog and its data fork.
 constexpr size_t PlusBlockSize = 4096;
 const std::string PlusContent = "Data in the HFS Plus volume\n";
+const std::string PlusCompanion = "Real catalog file\n";
 
 void put16(uint8_t* output, uint16_t value)
 {
@@ -256,13 +257,18 @@ void plusTreeHeader(uint8_t* output, uint16_t maxKeyLength, unsigned records, bo
 	put16(output + PlusBlockSize - 8, PlusBlockSize - 8);
 }
 
-Bytes makeHFSPlus(bool hfsx = false)
+Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanion = false, bool compressed = false)
 {
-	constexpr unsigned blocks = 16;
 	constexpr unsigned allocationBlock = 1;
 	constexpr unsigned overflowBlock = 2;
 	constexpr unsigned catalogBlock = 3;
 	constexpr unsigned fileBlock = 5;
+	constexpr unsigned resourceBlock = 6;
+	const unsigned resourceBlocks = (resourceSize + PlusBlockSize - 1) / PlusBlockSize;
+	const unsigned companionBlock = resourceBlock + resourceBlocks;
+	const unsigned firstFreeBlock = companionBlock + hasCompanion;
+	const unsigned blocks = firstFreeBlock + 10;
+	const unsigned records = hasCompanion ? 6 : 4;
 	Bytes data(blocks * PlusBlockSize);
 	const auto fork = [](uint32_t size, uint32_t first, uint32_t count) {
 		HFSPlusForkData layout{};
@@ -277,28 +283,31 @@ Bytes makeHFSPlus(bool hfsx = false)
 	volume.version = htobe16(hfsx ? 5 : 4);
 	volume.attributes = htobe32(1 << 8);
 	volume.lastMountedVersion = htobe32(0x31302e30);
-	volume.fileCount = htobe32(1);
+	volume.fileCount = htobe32(1 + hasCompanion);
 	volume.blockSize = htobe32(PlusBlockSize);
 	volume.totalBlocks = htobe32(blocks);
-	volume.freeBlocks = htobe32(blocks - fileBlock - 2);
-	volume.nextAllocation = htobe32(fileBlock + 1);
-	volume.nextCatalogID = htobe32(kHFSFirstUserCatalogNodeID + 1);
+	volume.freeBlocks = htobe32(blocks - firstFreeBlock - 1);
+	volume.nextAllocation = htobe32(firstFreeBlock);
+	volume.nextCatalogID = htobe32(kHFSFirstUserCatalogNodeID + 1 + hasCompanion);
 	volume.encodingsBitmap = htobe64(1);
 	volume.allocationFile = fork(PlusBlockSize, allocationBlock, 1);
 	volume.extentsFile = fork(PlusBlockSize, overflowBlock, 1);
 	volume.catalogFile = fork(PlusBlockSize * 2, catalogBlock, 2);
 	memcpy(data.data() + MDBOffset, &volume, sizeof(volume));
 	memcpy(data.data() + data.size() - MDBOffset, &volume, sizeof(volume));
-	data[allocationBlock * PlusBlockSize] = 0xfc;
-	data[allocationBlock * PlusBlockSize + 1] = 0x01;
+	for (unsigned block = 0; block < blocks; ++block)
+	{
+		if (block < firstFreeBlock || block == blocks - 1)
+			data[allocationBlock * PlusBlockSize + block / 8] |= 0x80 >> (block % 8);
+	}
 	plusTreeHeader(data.data() + overflowBlock * PlusBlockSize, 10, 0, false);
-	plusTreeHeader(data.data() + catalogBlock * PlusBlockSize, 516, 4, hfsx);
+	plusTreeHeader(data.data() + catalogBlock * PlusBlockSize, 516, records, hfsx);
 
 	uint8_t* leaf = data.data() + (catalogBlock + 1) * PlusBlockSize;
 	BTNodeDescriptor leafDescriptor{};
 	leafDescriptor.kind = NodeKind::kBTLeafNode;
 	leafDescriptor.height = 1;
-	leafDescriptor.numRecords = htobe16(4);
+	leafDescriptor.numRecords = htobe16(records);
 	memcpy(leaf, &leafDescriptor, sizeof(leafDescriptor));
 	size_t offset = sizeof(leafDescriptor);
 	size_t index = 0;
@@ -327,7 +336,7 @@ Bytes makeHFSPlus(bool hfsx = false)
 	};
 	HFSPlusCatalogFolder root{};
 	root.recordType = RecordType(htobe16(uint16_t(RecordType::kHFSPlusFolderRecord)));
-	root.valence = htobe32(1);
+	root.valence = htobe32(1 + hasCompanion);
 	root.folderID = htobe32(kHFSRootFolderID);
 	root.permissions.fileMode = htobe16(HFSPLUS_S_IFDIR | 0555);
 	record(kHFSRootParentID, "PlusFixture", &root, sizeof(root));
@@ -337,9 +346,26 @@ Bytes makeHFSPlus(bool hfsx = false)
 	file.flags = htobe16(2);
 	file.fileID = htobe32(kHFSFirstUserCatalogNodeID);
 	file.permissions.fileMode = htobe16(HFSPLUS_S_IFREG | 0444);
+	if (hasCompanion)
+	{
+		auto companion = file;
+		companion.fileID = htobe32(kHFSFirstUserCatalogNodeID + 1);
+		companion.dataFork = fork(PlusCompanion.size(), companionBlock, 1);
+		record(kHFSRootFolderID, "._Inner.txt", &companion, sizeof(companion));
+		std::copy(PlusCompanion.begin(), PlusCompanion.end(), data.begin() + companionBlock * PlusBlockSize);
+	}
 	file.dataFork = fork(PlusContent.size(), fileBlock, 1);
+	if (resourceSize)
+	{
+		file.resourceFork = fork(resourceSize, resourceBlock, resourceBlocks);
+		std::fill_n(data.begin() + resourceBlock * PlusBlockSize, resourceSize, 'P');
+	}
+	if (compressed)
+		file.permissions.ownerFlags |= HFS_PERM_OFLAG_COMPRESSED;
 	record(kHFSRootFolderID, "Inner.txt", &file, sizeof(file));
 	thread(kHFSFirstUserCatalogNodeID, kHFSRootFolderID, "Inner.txt", RecordType::kHFSPlusFileThreadRecord);
+	if (hasCompanion)
+		thread(kHFSFirstUserCatalogNodeID + 1, kHFSRootFolderID, "._Inner.txt", RecordType::kHFSPlusFileThreadRecord);
 	put16(leaf + PlusBlockSize - 2 * (index + 1), offset);
 	std::copy(PlusContent.begin(), PlusContent.end(), data.begin() + fileBlock * PlusBlockSize);
 	return data;
@@ -393,6 +419,25 @@ void verifyCatalog(ReadOnlyVolume& volume)
 		"opening a directory as a file must fail");
 }
 
+void verifyLargeResourceFork(ReadOnlyVolume& volume, const std::string& path, const std::string& companion, uint8_t byte)
+{
+	const size_t forkSize = 65537;
+	const uint8_t prefix[] = {0, 5, 0x16, 7, 0, 2, 0, 0};
+	const uint8_t entry[] = {0, 1, 0, 0, 0, 2, 0, 0, 0, 38, 0, 1, 0, 1};
+	const auto attributes = volume.listXattr(path);
+	check(std::find(attributes.begin(), attributes.end(), ResourceFork) == attributes.end(), "large fork delegated to AppleDouble");
+	expectError<no_data_error>([&] { volume.getXattr(path, ResourceFork); }, "large fork triggers getxattr fallback");
+	const auto st = volume.stat(companion);
+	check(S_ISREG(st.st_mode) && st.st_size == 38 + forkSize, "AppleDouble companion stat");
+	const auto file = volume.openFile(companion);
+	check(file->length() == 38 + forkSize, "AppleDouble companion length");
+	check(read(file, sizeof(prefix), 0) == Bytes(prefix, prefix + sizeof(prefix)), "AppleDouble magic and version");
+	check(read(file, sizeof(entry), 24) == Bytes(entry, entry + sizeof(entry)), "AppleDouble resource entry");
+	check(read(file, 4, 36) == Bytes({0, 1, byte, byte}), "read across AppleDouble header and fork");
+	check(read(file, forkSize, 38) == Bytes(forkSize, byte), "AppleDouble full fork");
+	check(read(file, 7, 38 + forkSize - 1) == Bytes({byte}), "AppleDouble EOF");
+}
+
 void verifyMetadata(ReadOnlyVolume& volume)
 {
 	const std::string dualFork = u8"/Nested/Café";
@@ -428,10 +473,9 @@ void verifyMetadata(ReadOnlyVolume& volume)
 		"real filename must win over the synthetic resource path");
 	check(volume.getXattr("/Nested/Collision", ResourceFork) == bytes("Hidden by the real name\n"),
 		"colliding resource xattr still available");
-	const auto large = volume.listXattr("/Nested/Large");
-	check(std::find(large.begin(), large.end(), ResourceFork) != large.end(), "large resource xattr name");
-	expectError<attribute_too_large_error>([&] { volume.getXattr("/Nested/Large", ResourceFork); },
-		"resource xattr over the maximum must fail");
+	verifyLargeResourceFork(volume, "/Nested/Large", "/Nested/._Large", 'L');
+	expectError<file_not_found_error>([&] { volume.stat(u8"/Nested/._Café"); }, "small fork needs no companion");
+	expectError<file_not_found_error>([&] { volume.openFile("/Nested/._Missing"); }, "missing file has no companion");
 	const auto largeFork = volume.openFile("/Nested/Large" + ForkSuffix);
 	check(largeFork->length() == 65537 && read(largeFork, 16, 65534) == bytes("LLL"),
 		"large synthetic fork still readable");
@@ -503,6 +547,34 @@ void verifyHFSPlus(const Bytes& data, bool caseSensitive)
 		check(read(volume->openFile("/inner.txt"), 64, 0) == bytes(PlusContent), "HFS+ is case-insensitive");
 }
 
+void verifyHFSPlusResourceForks()
+{
+	const TempImage small(makeHFSPlus(false, 65536));
+	const TempImage large(makeHFSPlus(false, 65537));
+	const TempImage collision(makeHFSPlus(false, 65537, true));
+	const TempImage compressed(makeHFSPlus(false, 65537, false, true));
+	DiskImage image;
+	openDiskImage(small.path(), image);
+	check(image.openVolume()->getXattr("/Inner.txt", ResourceFork) == Bytes(65536, 'P'), "64 KiB HFS+ resource xattr");
+	openDiskImage(large.path(), image);
+	verifyLargeResourceFork(*image.openVolume(), "/Inner.txt", "/._Inner.txt", 'P');
+	const auto handle = image.openVolume()->openFile("/._Inner.txt");
+	openDiskImage(collision.path(), image);
+	check(read(handle, 4, 65574) == Bytes({'P'}), "AppleDouble handle survives HFS+ volume replacement");
+	const auto collided = image.openVolume();
+	check(read(collided->openFile("/._Inner.txt"), 32, 0) == bytes(PlusCompanion), "real companion keeps its contents");
+	expectError<attribute_too_large_error>([&] { collided->getXattr("/Inner.txt", ResourceFork); },
+		"real companion does not override the native fork");
+	check(collided->openFile("/Inner.txt" + ForkSuffix)->length() == 65537,
+		"named HFS+ resource fork remains readable");
+	openDiskImage(compressed.path(), image);
+	const auto compressedVolume = image.openVolume();
+	expectError<attribute_not_found_error>([&] { compressedVolume->getXattr("/Inner.txt", ResourceFork); },
+		"decmpfs backing fork does not become an xattr");
+	expectError<file_not_found_error>([&] { compressedVolume->openFile("/._Inner.txt"); },
+		"decmpfs backing fork does not get a companion");
+}
+
 void verifyInvalidImages(const Bytes& source, const Bytes& fragmented)
 {
 	const auto open = [](const Bytes& data) {
@@ -561,6 +633,7 @@ int main(int argc, char** argv)
 		verifyHFSPlus(plus, false);
 		verifyHFSPlus(makeHFSPlus(true), true);
 		verifyHFSPlus(wrapHFSPlus(raw, plus), false);
+		verifyHFSPlusResourceForks();
 		verifyContainer(makeAPM(raw, plus), "Apple_partition_scheme");
 		verifyInvalidImages(raw, fragmented);
 	}

@@ -39,6 +39,7 @@ set(dmg_sources
 	src/CachedReader.cpp
 
 	src/HFSHighLevelVolume.cpp
+	src/HFSReadOnlyVolume.cpp
 	src/ClassicHFSBTree.cpp
 	src/ClassicHFSStorage.cpp
 	src/ClassicHFSVolume.cpp
