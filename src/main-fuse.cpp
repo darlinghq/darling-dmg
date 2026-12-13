@@ -261,7 +261,15 @@ int hfs_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t offse
 
 		for (auto it = contents.begin(); it != contents.end(); it++)
 		{
-			if (filler(buf, it->first.c_str(), &it->second, 0) != 0)
+#ifdef DARLING
+			// The filler belongs to the host libfuse and reads Linux stat fields.
+			struct linux_stat linuxEntry = {};
+			bsd_stat_to_linux_stat(&it->second, &linuxEntry);
+			const auto* entry = reinterpret_cast<const struct stat*>(&linuxEntry);
+#else
+			const auto* entry = &it->second;
+#endif
+			if (filler(buf, it->first.c_str(), entry, 0) != 0)
 				return -ENOMEM;
 		}
 
