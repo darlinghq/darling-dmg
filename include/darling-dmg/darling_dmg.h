@@ -54,7 +54,11 @@ struct darling_dmg_mount_options {
 	uint32_t flags;
 	uint32_t uid; /* UINT32_MAX preserves the image's owner */
 	uint32_t gid; /* UINT32_MAX preserves the image's group */
+	const char* source_name; /* Optional BSD device path used as the mount source. */
 };
+
+/* Private metadata on the root of a mount with a BSD device path. */
+#define DARLING_DMG_IMAGE_PATH_XATTR "org.darlinghq.disk-image-path"
 
 struct darling_dmg_attach_options {
 	const char* mount_root;  /* directory the mount point is made in; NULL means "/Volumes" */

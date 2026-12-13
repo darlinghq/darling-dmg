@@ -15,6 +15,7 @@
 #include "exceptions.h"
 #include "DiskImage.h"
 #ifdef DARLING
+#	include <darling-dmg/darling_dmg.h>
 #	include "stat_xlate.h"
 #endif
 
@@ -28,6 +29,7 @@ static uint64_t g_totalBytes, g_freeBytes;
 #ifdef DARLING
 static int g_imageFd = -1;
 static bool g_noBrowse = false;
+static const char* g_backingImagePath = nullptr;
 #endif
 
 int main(int argc, const char** argv)
@@ -292,6 +294,11 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 	if (g_noBrowse && strcmp(name, "darling.volume.nobrowse") == 0)
 	{
 		data = {1};
+		return true;
+	}
+	if (g_backingImagePath && strcmp(name, LINUX_XATTR_GUEST_PREFIX DARLING_DMG_IMAGE_PATH_XATTR) == 0)
+	{
+		data.assign(g_backingImagePath, g_backingImagePath + strlen(g_backingImagePath));
 		return true;
 	}
 #endif

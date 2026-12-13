@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <strings.h>
@@ -252,8 +253,18 @@ static std::string attachedMountPoint(const std::string& path)
 	for (int i = 0; i < count; i++)
 	{
 		const struct statfs& volume = volumes[i];
-		if (path == volume.f_mntfromname && strncmp(volume.f_fstypename, "fuse", 4) != 0)
+		if (strncmp(volume.f_fstypename, "fuse", 4) == 0)
+			continue;
+		if (path == volume.f_mntfromname)
 			return volume.f_mntonname;
+		if (strncmp(volume.f_mntfromname, "/dev/disk", 9) == 0)
+		{
+			char backing[PATH_MAX];
+			const ssize_t size = getxattr(volume.f_mntonname, DARLING_DMG_IMAGE_PATH_XATTR,
+				backing, sizeof(backing), 0, 0);
+			if (size >= 0 && path.size() == static_cast<size_t>(size) && path.compare(0, size, backing, size) == 0)
+				return volume.f_mntonname;
+		}
 	}
 	return std::string();
 }
@@ -295,8 +306,9 @@ static int runMountHelper(const darling_dmg_image& image, const std::string& mou
 	const std::string flags = std::to_string(mountOptions ? mountOptions->flags : 0);
 	const std::string uid = std::to_string(mountOptions ? mountOptions->uid : UINT32_MAX);
 	const std::string gid = std::to_string(mountOptions ? mountOptions->gid : UINT32_MAX);
+	const char* source = mountOptions ? mountOptions->source_name : nullptr;
 	const char* argv[] = { kMountHelper, image.path.c_str(), mountPoint.c_str(), "2", "3",
-		flags.c_str(), uid.c_str(), gid.c_str(), nullptr };
+		flags.c_str(), uid.c_str(), gid.c_str(), source, nullptr };
 
 	// The helper must not hold on to the caller's standard streams: a caller reading our output through a pipe
 	// would otherwise wait for as long as the volume stays mounted.
