@@ -67,6 +67,12 @@ static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
 #endif
 }
 
+int DiskImage::duplicateDescriptor() const
+{
+	// openDiskImage constructs file from a FileReader before opening the volume.
+	return static_cast<FileReader&>(*file).duplicateDescriptor();
+}
+
 void openDiskImage(const char* path, DiskImage& image)
 {
 	image = DiskImage{};

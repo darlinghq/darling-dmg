@@ -10,6 +10,7 @@
 #define DARLING_DMG_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +22,17 @@ typedef struct darling_dmg_image darling_dmg_image;
  * EFTYPE for a file that is not a disk image this library can read. */
 int darling_dmg_open(const char* path, darling_dmg_image** out);
 void darling_dmg_close(darling_dmg_image* image);
+
+struct darling_dmg_attachment_info {
+	const char* volume_kind;
+	const char* volume_name;
+	uint64_t volume_size;
+	uint32_t volume_block_size;
+};
+
+/* Describes the supported volume without mounting it and duplicates the opened image descriptor.
+ * The caller closes the descriptor. The strings remain valid until darling_dmg_close. */
+int darling_dmg_copy_attachment_info(darling_dmg_image* image, int* fd, struct darling_dmg_attachment_info* info);
 
 /* The name of the volume in the image, UTF-8. Valid until darling_dmg_close. */
 const char* darling_dmg_volume_name(darling_dmg_image* image);

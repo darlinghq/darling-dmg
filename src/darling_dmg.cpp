@@ -119,6 +119,31 @@ int darling_dmg_open(const char* path, darling_dmg_image** out)
 	return 0;
 }
 
+int darling_dmg_copy_attachment_info(darling_dmg_image* image, int* fd, struct darling_dmg_attachment_info* info)
+{
+	if (image == nullptr || fd == nullptr || info == nullptr)
+		return EINVAL;
+
+	*fd = -1;
+	auto volume = image->image.openVolume();
+	uint64_t totalBytes, freeBytes;
+	try
+	{
+		volume->usage(totalBytes, freeBytes);
+	}
+	catch (const std::exception&)
+	{
+		return EIO;
+	}
+
+	int descriptor = image->image.duplicateDescriptor();
+	if (descriptor < 0)
+		return errno;
+	*info = {volume->filesystemKind(), image->volumeName.c_str(), totalBytes, volume->blockSize()};
+	*fd = descriptor;
+	return 0;
+}
+
 size_t darling_dmg_license_count(darling_dmg_image* image)
 {
 	return image->licenses.size();
