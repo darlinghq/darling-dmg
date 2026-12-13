@@ -331,15 +331,20 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 // The volume's size and free space in its own allocation blocks.
 int hfs_statfs(const char* path, struct statvfs* st)
 {
-	memset(st, 0, sizeof(*st));
 	if (g_blockSize == 0)
 		return -EIO;
-	st->f_bsize = g_blockSize;
-	st->f_frsize = g_blockSize;
-	st->f_blocks = g_totalBytes / g_blockSize;
-	st->f_bfree = g_freeBytes / g_blockSize;
-	st->f_bavail = st->f_bfree;
-	st->f_namemax = 255;
+#ifdef DARLING
+	linux_statvfs usage{};
+#else
+	struct statvfs usage{};
+#endif
+	usage.f_bsize = g_blockSize;
+	usage.f_frsize = g_blockSize;
+	usage.f_blocks = g_totalBytes / g_blockSize;
+	usage.f_bfree = g_freeBytes / g_blockSize;
+	usage.f_bavail = usage.f_bfree;
+	usage.f_namemax = 255;
+	memcpy(st, &usage, sizeof(usage));
 	return 0;
 }
 

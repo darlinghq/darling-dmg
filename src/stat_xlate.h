@@ -2,6 +2,7 @@
 #define _STAT_XLATE_H
 
 #include <errno.h>
+#include <stdint.h>
 
 // THIS FILE IS ONLY USED UNDER DARLING.
 //
@@ -9,8 +10,7 @@
 // Under Darling, this FUSE module is built as a Mach-O
 // application against macOS header files. However,
 // it still links against host system's libfuse.so.
-// This causes problems with struct stat, the layout
-// of which differs between the two systems.
+// The stat and statvfs layouts differ between the two systems.
 
 struct linux_stat
 {
@@ -57,6 +57,27 @@ static inline void bsd_stat_to_linux_stat(const struct stat* in, struct linux_st
 	out->st_mtime_nsec = in->st_mtimespec.tv_nsec;
 	out->st_ctime_nsec = in->st_ctimespec.tv_nsec;
 }
+
+// Prefix of glibc's struct statvfs with _FILE_OFFSET_BITS=64. libfuse reads
+// these fields to construct the Linux FUSE_STATFS reply. In particular, Linux
+// uses 64-bit counters where the guest's Darwin statvfs uses 32-bit counters.
+struct linux_statvfs
+{
+	unsigned long f_bsize;
+	unsigned long f_frsize;
+	uint64_t f_blocks;
+	uint64_t f_bfree;
+	uint64_t f_bavail;
+	uint64_t f_files;
+	uint64_t f_ffree;
+	uint64_t f_favail;
+	unsigned long f_fsid;
+#if defined(__i386__)
+	int unused;
+#endif
+	unsigned long f_flag;
+	unsigned long f_namemax;
+};
 
 // For the same reason, the error numbers this module returns to libfuse (for the
 // Linux kernel) are Darwin ones and must be translated: most are the same, but
