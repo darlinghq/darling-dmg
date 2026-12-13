@@ -21,6 +21,8 @@ typedef struct darling_dmg_image darling_dmg_image;
 /* Opens a disk image for attaching. ENOENT/EACCES/... for a file that cannot be opened,
  * EFTYPE for a file that is not a disk image this library can read. */
 int darling_dmg_open(const char* path, darling_dmg_image** out);
+/* Opens the same regular file described by fd, without reopening its name. */
+int darling_dmg_open_fd(int fd, darling_dmg_image** out);
 void darling_dmg_close(darling_dmg_image* image);
 
 struct darling_dmg_attachment_info {
@@ -41,6 +43,19 @@ const char* darling_dmg_volume_name(darling_dmg_image* image);
  * image without a partition map. Valid until darling_dmg_close. */
 const char* darling_dmg_partition_scheme(darling_dmg_image* image);
 
+enum {
+	DARLING_DMG_MOUNT_NODEV = 1u << 0,
+	DARLING_DMG_MOUNT_NOSUID = 1u << 1,
+	DARLING_DMG_MOUNT_NOATIME = 1u << 2,
+	DARLING_DMG_MOUNT_NOBROWSE = 1u << 3,
+};
+
+struct darling_dmg_mount_options {
+	uint32_t flags;
+	uint32_t uid; /* UINT32_MAX preserves the image's owner */
+	uint32_t gid; /* UINT32_MAX preserves the image's group */
+};
+
 struct darling_dmg_attach_options {
 	const char* mount_root;  /* directory the mount point is made in; NULL means "/Volumes" */
 	const char* mount_point; /* exact mount point; NULL means one is made in mount_root from the volume name */
@@ -51,6 +66,9 @@ struct darling_dmg_attach_options {
  * The mount point used is written to mount_point (NUL-terminated); ENAMETOOLONG if it does not fit. */
 int darling_dmg_attach(darling_dmg_image* image, const struct darling_dmg_attach_options* options,
 	char* mount_point, size_t mount_point_size);
+
+int darling_dmg_attach_with_mount_options(darling_dmg_image* image, const struct darling_dmg_attach_options* options,
+	const struct darling_dmg_mount_options* mount_options, char* mount_point, size_t mount_point_size);
 
 /* The mount point of the image's volume when the image (the file it was opened from, symbolic links resolved) is
  * attached already, NUL-terminated. ENOENT when it is not attached; ENAMETOOLONG if the mount point does not fit. */

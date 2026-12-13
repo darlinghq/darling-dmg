@@ -25,6 +25,10 @@ static std::string g_volumeName;
 // Its size and free space, for statfs.
 static uint32_t g_blockSize;
 static uint64_t g_totalBytes, g_freeBytes;
+#ifdef DARLING
+static int g_imageFd = -1;
+static bool g_noBrowse = false;
+#endif
 
 int main(int argc, const char** argv)
 {
@@ -103,7 +107,12 @@ void openDisk(const char* path)
 {
 	static DiskImage image;
 
-	openDiskImage(path, image);
+#ifdef DARLING
+	if (g_imageFd >= 0)
+		openDiskImage(g_imageFd, image);
+	else
+#endif
+		openDiskImage(path, image);
 	g_volume = image.openVolume();
 	g_volumeName = g_volume->volumeName();
 	g_blockSize = g_volume->blockSize();
@@ -278,6 +287,14 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 {
 	if (strcmp(path, "/") != 0)
 		return false;
+
+#ifdef DARLING
+	if (g_noBrowse && strcmp(name, "darling.volume.nobrowse") == 0)
+	{
+		data = {1};
+		return true;
+	}
+#endif
 
 	const char* value;
 	if (strcmp(name, "darling.volume.name") == 0)

@@ -1,12 +1,13 @@
 // darling-dmg-mount: runs the FUSE file system for one image attached through libdarling-dmg.
 //
-// Usage: darling-dmg-mount <image> <mount point> <ready fd>
+// Usage: darling-dmg-mount <image> <mount point> <ready fd> [<image fd> <flags> <uid> <gid>]
 //
 // <ready fd> is normally 2: until the helper reports, its stderr (and so whatever FUSE or fusermount print) goes
 // to the attaching process. Once the volume is mounted, "0\n" is written to it; if it cannot be mounted,
 // "<errno>\n" is. Either way the descriptor is then pointed at /dev/null. The process that started the helper gets its exit status right away: the
 // file system runs in a child in a session of its own, so it outlives whoever attached the image.
 #include <cstdlib>
+#include <darling-dmg/darling_dmg.h>
 #include <cstring>
 #include <string>
 #include <errno.h>
@@ -79,13 +80,27 @@ static std::string escapeOption(const std::string& value)
 
 int main(int argc, char** argv)
 {
-	if (argc != 4)
+	if (argc != 4 && argc != 8)
 		return 2;
 
 	g_readyFd = atoi(argv[3]);
+	uint32_t flags = 0, uid = UINT32_MAX, gid = UINT32_MAX;
+	if (argc == 8)
+	{
+		g_imageFd = atoi(argv[4]);
+		if (g_imageFd < 3)
+		{
+			reportMount(EINVAL);
+			return 2;
+		}
+		flags = strtoul(argv[5], nullptr, 10);
+		uid = strtoul(argv[6], nullptr, 10);
+		gid = strtoul(argv[7], nullptr, 10);
+		g_noBrowse = (flags & DARLING_DMG_MOUNT_NOBROWSE) != 0;
+	}
 	for (int fd = getdtablesize() - 1; fd > 2; fd--)
 	{
-		if (fd != g_readyFd)
+		if (fd != g_readyFd && fd != g_imageFd)
 			close(fd);
 	}
 
@@ -105,6 +120,16 @@ int main(int argc, char** argv)
 	__darling_vchroot_expand(argv[2], hostMountPoint);
 
 	std::string options = "subtype=darling-dmg,fsname=" + escapeOption(argv[1]) + ",nonempty";
+	if (flags & DARLING_DMG_MOUNT_NODEV)
+		options += ",nodev";
+	if (flags & DARLING_DMG_MOUNT_NOSUID)
+		options += ",nosuid";
+	if (flags & DARLING_DMG_MOUNT_NOATIME)
+		options += ",noatime";
+	if (uid != UINT32_MAX)
+		options += ",uid=" + std::to_string(uid);
+	if (gid != UINT32_MAX)
+		options += ",gid=" + std::to_string(gid);
 	const char* args[] = { "darling-dmg-mount", argv[1], hostMountPoint, "-f", "-o", options.c_str(), nullptr };
 
 	int result = main_fuse(6, args);

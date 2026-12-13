@@ -67,16 +67,16 @@ static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
 #endif
 }
 
-int DiskImage::duplicateDescriptor() const
+int DiskImage::duplicateDescriptor(int minimum) const
 {
 	// openDiskImage constructs file from a FileReader before opening the volume.
-	return static_cast<FileReader&>(*file).duplicateDescriptor();
+	return static_cast<FileReader&>(*file).duplicateDescriptor(minimum);
 }
 
-void openDiskImage(const char* path, DiskImage& image)
+static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 {
 	image = DiskImage{};
-	image.file.reset(new FileReader(path));
+	image.file = std::move(file);
 
 	if (DMGDisk::isDMG(image.file))
 		image.partitions.reset(new DMGDisk(image.file));
@@ -123,6 +123,16 @@ void openDiskImage(const char* path, DiskImage& image)
 	}
 
 	throw function_not_implemented_error("No suitable partition found in file");
+}
+
+void openDiskImage(const char* path, DiskImage& image)
+{
+	readDiskImage(std::make_shared<FileReader>(path), image);
+}
+
+void openDiskImage(int fd, DiskImage& image)
+{
+	readDiskImage(std::make_shared<FileReader>(fd), image);
 }
 
 std::string partitionScheme(const DiskImage& image)
