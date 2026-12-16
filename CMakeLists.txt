@@ -114,6 +114,10 @@ if (WITH_DMG_TESTS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
 
 	if (APFS_FUSE_SOURCE_DIR)
+		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
+		target_include_directories(ReadPathTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
+		target_link_libraries(ReadPathTest lzfse)
+
 		add_executable(APFSReadPathTest test/test-apfs-read-path.cpp)
 		target_include_directories(APFSReadPathTest PRIVATE src)
 		target_link_libraries(APFSReadPathTest dmg)

@@ -12,7 +12,6 @@
 #include <vector>
 #include <iostream>
 #include "exceptions.h"
-#include <cassert>
 #include <limits>
 
 class DMGDecompressor_Zlib : public DMGDecompressor
@@ -325,23 +324,24 @@ int32_t DMGDecompressor_LZFSE::decompress(void* output, int32_t outputBytes)
 
 int32_t DMGDecompressor_LZFSE::decompress(void* output, int32_t count, int64_t offset)
 {
-	int32_t done = 0;
+	if (offset < 0 || count < 0 || offset > std::numeric_limits<int32_t>::max() - count)
+		throw io_error("Invalid LZFSE read range");
+	if (count == 0)
+		return 0;
+	if (offset == 0)
+		return decompress(output, count);
 
-#ifdef DEBUG
-	std::cout << "lzfse: Asked to provide " << count << " bytes\n";
-#endif
+	// The buffer decoder starts at the beginning of the compressed run. Decode
+	// the prefix and requested bytes together so the input is read only once.
+	const auto end = static_cast<int32_t>(offset + count);
+	std::unique_ptr<uint8_t[]> prefix(new uint8_t[end]);
+	const auto bytes = decompress(prefix.get(), end);
+	if (bytes <= offset)
+		return 0;
 
-	while (offset > 0)
-	{
-		char waste[4096];
-		int32_t to_read = std::min(int64_t(sizeof(waste)), offset);
-		int32_t bytesDecompressed = decompress(waste, to_read);
-		// bytesDecompressed seems to be always equal to to_read
-		assert(bytesDecompressed == to_read);
-		offset -= bytesDecompressed;
-	}
-	done = decompress(output, count);
-	return done;
+	const auto copied = static_cast<int32_t>(bytes - offset);
+	memcpy(output, prefix.get() + offset, copied);
+	return copied;
 }
 
 #endif

@@ -7,6 +7,10 @@
 #include "CachedReader.h"
 #include "MemoryReader.h"
 #include "DMGPartition.h"
+#ifdef COMPILE_WITH_LZFSE
+#include "DMGDecompressor.h"
+#include <lzfse.h>
+#endif
 #include "HFSZlibReader.h"
 #include "dmg.h"
 #include "be.h"
@@ -228,6 +232,45 @@ static void testCompressedRunsAreReadInLargePieces()
 	CHECK(disk->reads.size() <= (compLength[0] + compLength[1]) / (64*1024) + 4);
 }
 
+#ifdef COMPILE_WITH_LZFSE
+static void testLZFSEDecompressesRangesWithOneRead()
+{
+	const auto plain = randomData(192 * 1024);
+	std::vector<uint8_t> image(plain.size() + 1024);
+	const size_t compressedSize = lzfse_encode_buffer(image.data(), image.size(),
+			plain.data(), plain.size(), nullptr);
+	CHECK(compressedSize != 0);
+	image.resize(compressedSize);
+
+	struct Range { int32_t count; int64_t offset; int32_t returned; };
+	const Range ranges[] = {
+		{8192, 0, 8192},
+		{8192, 120001, 8192},
+		{8192, int64_t(plain.size() - 13), 13},
+		{8192, int64_t(plain.size() + 1), 0},
+	};
+	for (const auto& range : ranges)
+	{
+		auto disk = std::make_shared<RecordingReader>(image);
+		std::unique_ptr<DMGDecompressor> decoder(DMGDecompressor::create(RunType::LZFSE, disk));
+		std::vector<uint8_t> slice(range.count);
+		int32_t result = -1;
+		try
+		{
+			result = decoder->decompress(slice.data(), range.count, range.offset);
+		}
+		catch (const std::exception&)
+		{
+			// Check each range separately so a failure does not hide the other cases.
+		}
+		CHECK(result == range.returned);
+		if (result > 0)
+			CHECK(memcmp(slice.data(), plain.data() + range.offset, result) == 0);
+		CHECK(disk->reads.size() == 1);
+	}
+}
+#endif
+
 // decmpfs (HFS+ compression) data is read from the parent reader in large pieces, not 512 bytes at a time
 static void testHFSZlibReaderReadsLargePieces()
 {
@@ -388,6 +431,9 @@ int main()
 	testAdjacentBlocksAreMerged();
 	testMergedReadsKeepAdvisedBoundaries();
 	testCompressedRunsAreReadInLargePieces();
+#ifdef COMPILE_WITH_LZFSE
+	testLZFSEDecompressesRangesWithOneRead();
+#endif
 	testHFSZlibReaderReadsLargePieces();
 	testStoringACachedBlockOnlyTouchesIt();
 	testStoredDataIsReturned();
