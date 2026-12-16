@@ -14,6 +14,7 @@ struct DiskImage
 	std::shared_ptr<ReadOnlyVolume> volume;
 
 	std::string volumeName() const;
+	int duplicateDescriptor() const;
 	std::shared_ptr<ReadOnlyVolume> openVolume() const;
 };
 
