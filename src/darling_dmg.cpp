@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <strings.h>
@@ -71,6 +72,36 @@ static void loadLicenses(darling_dmg_image* image)
 	}
 }
 
+static int readImage(int fd, const char* path, darling_dmg_image** out)
+{
+	struct stat st;
+	if (fstat(fd, &st) != 0)
+		return errno;
+	if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))
+		return EFTYPE;
+
+	auto image = std::make_unique<darling_dmg_image>();
+	image->path = path;
+	try
+	{
+		openDiskImage(fd, image->image);
+		image->volumeName = image->image.volumeName();
+		image->partitionScheme = partitionScheme(image->image);
+		loadLicenses(image.get());
+	}
+	catch (const io_error&)
+	{
+		return EIO;
+	}
+	catch (const std::exception&)
+	{
+		return EFTYPE;
+	}
+
+	*out = image.release();
+	return 0;
+}
+
 int darling_dmg_open(const char* path, darling_dmg_image** out)
 {
 	if (out == nullptr)
@@ -83,40 +114,23 @@ int darling_dmg_open(const char* path, darling_dmg_image** out)
 	if (realpath(path, absolute) == nullptr)
 		return errno;
 
-	// The readers report every open failure the same way, so find out why the file cannot be read first.
-	int fd = open(absolute, O_RDONLY);
+	int fd = open(absolute, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
-	struct stat st;
-	int statResult = fstat(fd, &st);
+	int error = readImage(fd, absolute, out);
 	close(fd);
-	if (statResult != 0)
+	return error;
+}
+
+int darling_dmg_open_fd(int fd, darling_dmg_image** out)
+{
+	if (out == nullptr)
+		return EINVAL;
+	*out = nullptr;
+	char path[PATH_MAX];
+	if (fcntl(fd, F_GETPATH, path) != 0)
 		return errno;
-	if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))
-		return EFTYPE;
-
-	darling_dmg_image* image = new darling_dmg_image;
-	image->path = absolute;
-	try
-	{
-		openDiskImage(absolute, image->image);
-		image->volumeName = image->image.volumeName();
-		image->partitionScheme = partitionScheme(image->image);
-		loadLicenses(image);
-	}
-	catch (const io_error&)
-	{
-		delete image;
-		return EIO;
-	}
-	catch (const std::exception&)
-	{
-		delete image;
-		return EFTYPE;
-	}
-
-	*out = image;
-	return 0;
+	return readImage(fd, path, out);
 }
 
 int darling_dmg_copy_attachment_info(darling_dmg_image* image, int* fd, struct darling_dmg_attachment_info* info)
@@ -239,8 +253,18 @@ static std::string attachedMountPoint(const std::string& path)
 	for (int i = 0; i < count; i++)
 	{
 		const struct statfs& volume = volumes[i];
-		if (path == volume.f_mntfromname && strncmp(volume.f_fstypename, "fuse", 4) != 0)
+		if (strncmp(volume.f_fstypename, "fuse", 4) == 0)
+			continue;
+		if (path == volume.f_mntfromname)
 			return volume.f_mntonname;
+		if (strncmp(volume.f_mntfromname, "/dev/disk", 9) == 0)
+		{
+			char backing[PATH_MAX];
+			const ssize_t size = getxattr(volume.f_mntonname, DARLING_DMG_IMAGE_PATH_XATTR,
+				backing, sizeof(backing), 0, 0);
+			if (size >= 0 && path.size() == static_cast<size_t>(size) && path.compare(0, size, backing, size) == 0)
+				return volume.f_mntonname;
+		}
 	}
 	return std::string();
 }
@@ -260,7 +284,8 @@ int darling_dmg_attached_mount_point(darling_dmg_image* image, char* mount_point
 
 // Starts the helper and waits until it reports that the volume is mounted, or why it is not. The helper's stderr
 // is the report pipe: whatever it (FUSE, fusermount) says before the final "<errno>" line is returned in messages.
-static int runMountHelper(const std::string& imagePath, const std::string& mountPoint, std::string& messages)
+static int runMountHelper(const darling_dmg_image& image, const std::string& mountPoint,
+	const struct darling_dmg_mount_options* mountOptions, std::string& messages)
 {
 	int ready[2];
 	if (pipe(ready) != 0)
@@ -269,7 +294,21 @@ static int runMountHelper(const std::string& imagePath, const std::string& mount
 	fcntl(ready[0], F_SETFD, FD_CLOEXEC);
 	fcntl(ready[1], F_SETFD, FD_CLOEXEC);
 
-	const char* argv[] = { kMountHelper, imagePath.c_str(), mountPoint.c_str(), "2", nullptr };
+	// The helper inherits the same open image that was inspected by the caller.
+	int descriptor = image.image.duplicateDescriptor(4);
+	if (descriptor < 0)
+	{
+		int error = errno;
+		close(ready[0]);
+		close(ready[1]);
+		return error;
+	}
+	const std::string flags = std::to_string(mountOptions ? mountOptions->flags : 0);
+	const std::string uid = std::to_string(mountOptions ? mountOptions->uid : UINT32_MAX);
+	const std::string gid = std::to_string(mountOptions ? mountOptions->gid : UINT32_MAX);
+	const char* source = mountOptions ? mountOptions->source_name : nullptr;
+	const char* argv[] = { kMountHelper, image.path.c_str(), mountPoint.c_str(), "2", "3",
+		flags.c_str(), uid.c_str(), gid.c_str(), source, nullptr };
 
 	// The helper must not hold on to the caller's standard streams: a caller reading our output through a pipe
 	// would otherwise wait for as long as the volume stays mounted.
@@ -278,10 +317,12 @@ static int runMountHelper(const std::string& imagePath, const std::string& mount
 	posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
 	posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
 	posix_spawn_file_actions_adddup2(&actions, ready[1], 2);
+	posix_spawn_file_actions_adddup2(&actions, descriptor, 3);
 
 	pid_t pid;
 	int err = posix_spawn(&pid, kMountHelper, &actions, nullptr, const_cast<char* const*>(argv), environ);
 	posix_spawn_file_actions_destroy(&actions);
+	close(descriptor);
 	close(ready[1]);
 	if (err != 0)
 	{
@@ -351,6 +392,12 @@ private:
 int darling_dmg_attach(darling_dmg_image* image, const struct darling_dmg_attach_options* options,
 	char* mount_point, size_t mount_point_size)
 {
+	return darling_dmg_attach_with_mount_options(image, options, nullptr, mount_point, mount_point_size);
+}
+
+int darling_dmg_attach_with_mount_options(darling_dmg_image* image, const struct darling_dmg_attach_options* options,
+	const struct darling_dmg_mount_options* mount_options, char* mount_point, size_t mount_point_size)
+{
 	if (image == nullptr || mount_point == nullptr)
 		return EINVAL;
 
@@ -399,7 +446,7 @@ int darling_dmg_attach(darling_dmg_image* image, const struct darling_dmg_attach
 		return ENAMETOOLONG;
 	}
 
-	int err = runMountHelper(image->path, mountPoint, image->attachMessages);
+	int err = runMountHelper(*image, mountPoint, mount_options, image->attachMessages);
 	if (err != 0)
 	{
 		if (created)

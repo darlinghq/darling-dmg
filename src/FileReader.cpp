@@ -21,6 +21,13 @@ FileReader::FileReader(const std::string& path)
 	}
 }
 
+FileReader::FileReader(int fd)
+: m_fd(fcntl(fd, F_DUPFD_CLOEXEC, 0))
+{
+	if (m_fd < 0)
+		throw io_error("Unable to duplicate the image descriptor");
+}
+
 FileReader::~FileReader()
 {
 	if (m_fd != -1)
@@ -37,9 +44,9 @@ int32_t FileReader::read(void* buf, int32_t count, uint64_t offset)
 	return ::pread(m_fd, buf, count, offset);
 }
 
-int FileReader::duplicateDescriptor() const
+int FileReader::duplicateDescriptor(int minimum) const
 {
-	return fcntl(m_fd, F_DUPFD_CLOEXEC, 0);
+	return fcntl(m_fd, F_DUPFD_CLOEXEC, minimum);
 }
 
 uint64_t FileReader::length()
