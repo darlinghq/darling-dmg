@@ -71,6 +71,11 @@ int main(int argc, const char** argv)
 		fuse_opt_add_arg(&args, "-oro");
 		// The volume is read-only and never changes while mounted, so what the kernel has learned about it stays valid
 		fuse_opt_add_arg(&args, "-okernel_cache,entry_timeout=60,attr_timeout=60");
+		// The volume's own file identifiers (APFS inode ids, HFS catalog node ids) become the inode numbers. Without
+		// this the host kernel numbers the files in the order they are first looked up, so the same file has a
+		// different inode in every mount and in the directory listing, and programs that remember files by
+		// device-independent identity (dyld cache validation, backup and sync tools) never see a match.
+		fuse_opt_add_arg(&args, "-ouse_ino");
 		fuse_opt_add_arg(&args, "-s");
 	
 #ifndef BEFORE_MOUNT_EXTRA // the mount helper reports through its stderr, which must only carry errors
