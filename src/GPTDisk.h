@@ -17,6 +17,7 @@ public:
 	static bool isGPTDisk(std::shared_ptr<Reader> reader);
 private:
 	void loadPartitions(std::shared_ptr<Reader> table);
+	static bool hasHeader(Reader& reader, uint32_t sectorSize);
 	static std::string makeGUID(const GPT_GUID& guid);
 private:
 	std::shared_ptr<Reader> m_reader;
