@@ -93,6 +93,8 @@ void GPTDisk::loadPartitions(std::shared_ptr<Reader> table)
 			p.type = "Apple_Free";
 		else if (typeGUID == GUID_HFSPLUS)
 			p.type = "Apple_HFS";
+		else if (typeGUID == GUID_APFS)
+			p.type = "Apple_APFS";
 		else
 			p.type = typeGUID;
 

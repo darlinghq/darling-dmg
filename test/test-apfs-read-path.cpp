@@ -2,9 +2,13 @@
 // Copyright (C) 2026 Lubos Dolezel
 
 #include "DiskImage.h"
+#include "gpt-image.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <unistd.h>
 
 static int fail(const char* operation)
 {
@@ -12,14 +16,8 @@ static int fail(const char* operation)
 	return 1;
 }
 
-int main(int argc, char** argv)
+static int checkVolume(const DiskImage& image)
 {
-	if (argc != 2)
-		return fail("fixture path");
-
-	// This fixture was created as a local APFS volume and converted to ULFO by hdiutil.
-	DiskImage image;
-	openDiskImage(argv[1], image);
 	const auto volume = image.openVolume();
 	if (image.volumeName() != "DarlingFixture" || std::strcmp(volume->filesystemKind(), "apfs") ||
 			volume->blockSize() != 4096)
@@ -49,4 +47,45 @@ int main(int argc, char** argv)
 			std::find(names.begin(), names.end(), "org.darling.test") == names.end())
 		return fail("extended attribute");
 	return 0;
+}
+
+// The fixture's APFS container in a raw GPT image
+static int checkRawGPT(const DiskImage& udif)
+{
+	const auto& parts = udif.partitions->partitions();
+	size_t index = 0;
+	while (index < parts.size() && parts[index].type != "Apple_APFS")
+		index++;
+	if (index == parts.size())
+		return fail("fixture APFS partition");
+
+	const auto partition = udif.partitions->readerForPartition(index);
+	std::vector<uint8_t> container(partition->length());
+	if (partition->read(container.data(), int32_t(container.size()), 0) != int32_t(container.size()))
+		return fail("reading the container");
+
+	const std::vector<uint8_t> raw = makeAPFSGPTImage(container);
+	const char* dir = std::getenv("TMPDIR");
+	std::string path = std::string(dir ? dir : "/tmp") + "/apfs-gpt-test-XXXXXX";
+	const int fd = mkstemp(&path[0]);
+	if (fd < 0 || write(fd, raw.data(), raw.size()) != ssize_t(raw.size()))
+		return fail("writing the raw image");
+	close(fd);
+
+	DiskImage image;
+	openDiskImage(path.c_str(), image);
+	unlink(path.c_str());
+	return checkVolume(image);
+}
+
+int main(int argc, char** argv)
+{
+	if (argc != 2)
+		return fail("fixture path");
+
+	// This fixture was created as a local APFS volume and converted to ULFO by hdiutil.
+	DiskImage image;
+	openDiskImage(argv[1], image);
+	const int failed = checkVolume(image);
+	return failed ? failed : checkRawGPT(image);
 }

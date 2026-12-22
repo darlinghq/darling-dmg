@@ -7,6 +7,7 @@
  */
 #include "DMGDisk.h"
 #include "GPTDisk.h"
+#include "gpt-image.h"
 #include "DiskImage.h"
 #include "exceptions.h"
 #include "MemoryReader.h"
@@ -86,10 +87,9 @@ static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
 	return std::make_shared<MemoryReader>(file.data(), file.size());
 }
 
-// Opens a typeless-name image through openDiskImage(); returns the error message, or "" if it opened
-static std::string openWithContents(const char* magic, size_t magicAt)
+// Opens an image through openDiskImage(); returns the error message, or "" if it opened
+static std::string openBytes(const std::vector<uint8_t>& file)
 {
-	std::vector<uint8_t> file = makeImageBytes("<key>Name</key><string>Whole_Disk</string>", magic, magicAt);
 	char path[] = "/tmp/dmg-names-test-XXXXXX";
 	int fd = mkstemp(path);
 	if (fd < 0 || write(fd, file.data(), file.size()) != (ssize_t) file.size())
@@ -108,6 +108,40 @@ static std::string openWithContents(const char* magic, size_t magicAt)
 	}
 	unlink(path);
 	return result;
+}
+
+static std::string openWithContents(const char* magic, size_t magicAt)
+{
+	return openBytes(makeImageBytes("<key>Name</key><string>Whole_Disk</string>", magic, magicAt));
+}
+
+static int checkAPFSPartitionType()
+{
+	int failures = 0;
+	std::vector<uint8_t> content(8 * 512, 0);
+	memcpy(&content[32], "NXSB", 4);
+	const std::vector<uint8_t> image = makeAPFSGPTImage(content);
+
+	GPTDisk disk(std::make_shared<MemoryReader>(image));
+	const std::string type = disk.partitions().at(0).type;
+	if (type != "Apple_APFS")
+	{
+		fprintf(stderr, "FAIL APFS partition type: \"%s\"\n", type.c_str());
+		failures++;
+	}
+	else
+		printf("ok APFS partition type\n");
+
+	// without the APFS reader this is "not supported", with it the bare magic is not a readable container
+	const std::string error = openBytes(image);
+	if (error.find("APFS") == std::string::npos)
+	{
+		fprintf(stderr, "FAIL raw GPT image with an APFS superblock: \"%s\"\n", error.c_str());
+		failures++;
+	}
+	else
+		printf("ok raw GPT image reaches the APFS reader\n");
+	return failures;
 }
 
 static int check(const char* what, const std::string& nameKeys, const char* name, const char* type)
@@ -196,6 +230,7 @@ int main()
 	else
 		printf("ok untyped partition without a known filesystem\n");
 
+	failures += checkAPFSPartitionType();
 	failures += checkPartitionTableReads();
 
 	return failures ? 1 : 0;
