@@ -8,6 +8,7 @@
 #include "HFSAttributeBTree.h"
 #include "HFSBTreeNode.h"
 #include "hfs-btree-image.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <memory>
