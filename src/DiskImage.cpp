@@ -1,6 +1,7 @@
 #include "DiskImage.h"
 #include "ClassicHFSVolume.h"
 #include "HFSHighLevelVolume.h"
+#include "ISO9660Volume.h"
 #ifdef DARLING_DMG_APFS
 #include "APFSReadOnlyVolume.h"
 #endif
@@ -118,6 +119,12 @@ static std::shared_ptr<Reader> openDiskCopy42(const std::shared_ptr<Reader>& fil
 	return disk;
 }
 
+static bool openIfISO9660(const std::shared_ptr<Reader>& reader, DiskImage& image)
+{
+	image.volume = openISO9660Volume(reader);
+	return bool(image.volume);
+}
+
 int DiskImage::duplicateDescriptor(int minimum) const
 {
 	// openDiskImage constructs file from a FileReader before opening the volume.
@@ -138,7 +145,7 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 	else
 	{
 		image.volume = openIfHFS(image.file);
-		if (image.volume || openIfAPFS(image.file, image))
+		if (image.volume || openIfAPFS(image.file, image) || openIfISO9660(image.file, image))
 			return;
 		// Tried last, so that no file which opens without this changes.
 		if (auto disk = openDiskCopy42(image.file))
@@ -180,6 +187,16 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 				openIfAPFS(partitionReader(image, i), image))
 			return;
 	}
+
+	// ISO 9660 comes last, so a hybrid disc opens its HFS volume. Its ISO part starts where the disk does:
+	// in a UDIF image that is a partition, otherwise the file itself.
+	for (size_t i = 0; i < parts.size(); ++i)
+	{
+		if ((parts[i].type.empty() || parts[i].type == "Apple_ISO") && openIfISO9660(partitionReader(image, i), image))
+			return;
+	}
+	if (openIfISO9660(image.file, image))
+		return;
 
 	throw function_not_implemented_error("No suitable partition found in file");
 }

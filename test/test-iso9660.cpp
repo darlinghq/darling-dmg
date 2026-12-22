@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// ISO 9660 images, built here as laid out in ECMA-119, the Joliet Specification, SUSP and RRIP.
+
+#include "DiskImage.h"
+#include "apm.h"
+#include "be.h"
+#include "dmg.h"
+#include "exceptions.h"
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <unistd.h>
+#include <zlib.h>
+
+namespace
+{
+using Bytes = std::vector<uint8_t>;
+using std::string;
+constexpr size_t Sector = 2048;
+enum { Root = 20, JolietRoot = 21, Sub = 22, Continuation = 23, Data = 24, More = 25, Deep = 26, Sectors = 28 };
+
+#define CHECK(condition) do { if (!(condition)) throw std::runtime_error("line " + std::to_string(__LINE__)); } while (0)
+
+string both16(uint16_t v) { return {char(v), char(v >> 8), char(v >> 8), char(v)}; }
+string le(uint32_t v) { return {char(v), char(v >> 8), char(v >> 16), char(v >> 24)}; }
+string both32(uint32_t v) { const string l = le(v); return l + string(l.rbegin(), l.rend()); }
+
+string record(const string& name, uint32_t block, uint32_t size, int flags = 0, const string& use = "")
+{
+	// 2001-02-03 04:05:06, one hour east of GMT.
+	string r = string(2, 0) + both32(block) + both32(size) + string({101, 2, 3, 4, 5, 6, 4}) + char(flags) +
+			string(2, 0) + both16(1) + char(name.size()) + name;
+	if (!(name.size() & 1))
+		r += '\0';
+	r += use;
+	r[0] = r.size();
+	return r;
+}
+
+void put(Bytes& image, size_t offset, const string& data)
+{
+	memcpy(&image.at(offset), data.data(), data.size());
+}
+
+void directory(Bytes& image, uint32_t block, const std::vector<string>& records, const string& selfUse = "")
+{
+	string data = record(string(1, 0), block, Sector, 2, selfUse) + record("\1", Root, Sector, 2);
+	for (const string& r : records)
+		data += r;
+	CHECK(data.size() <= Sector);
+	put(image, block * Sector, data);
+}
+
+void descriptor(Bytes& image, int sector, int type, const string& volume, uint32_t root, const string& escape = "")
+{
+	const size_t at = sector * Sector;
+	put(image, at, string(1, type) + "CD001\1");
+	if (type == 255)
+		return;
+	put(image, at + 40, volume);
+	put(image, at + 80, both32(Sectors));
+	put(image, at + 88, escape);
+	put(image, at + 128, both16(Sector));
+	put(image, at + 156, record(string(1, 0), root, Sector, 2));
+}
+
+Bytes makeISO(const std::vector<string>& entries, const string& selfUse = "")
+{
+	Bytes image(Sectors * Sector);
+	descriptor(image, 16, 1, "TESTDISC" + string(24, ' '), Root);
+	descriptor(image, 17, 255, "", 0);
+	directory(image, Root, entries, selfUse);
+	put(image, Data * Sector, "Hello\n");
+	put(image, Data * Sector + 2042, "first|");
+	put(image, More * Sector, "second");
+	return image;
+}
+
+const string hello = record("HELLO.TXT;1", Data, 6);
+
+std::vector<string> plainEntries()
+{
+	return {record("BIG.BIN;1", Data, Sector, 0x80), record("BIG.BIN;1", More, 6),
+			record("EMPTY.;1", Data, 0), record("HELLO.TXT;1", More, 6, 4), hello,
+			record("HELLO.TXT;0", More, 6), record("SUB", Sub, Sector, 2)};
+}
+
+Bytes plainISO()
+{
+	Bytes image = makeISO(plainEntries());
+	directory(image, Sub, {record("INNER.TXT;1", Data, 6)});
+	return image;
+}
+
+struct Opened
+{
+	char path[32] = "/tmp/iso-test-XXXXXX";
+	DiskImage image;
+	explicit Opened(const Bytes& data)
+	{
+		const int fd = mkstemp(path);
+		CHECK(fd >= 0 && write(fd, data.data(), data.size()) == ssize_t(data.size()));
+		close(fd);
+		try
+		{
+			openDiskImage(path, image);
+		}
+		catch (...)
+		{
+			unlink(path);
+			throw;
+		}
+	}
+	~Opened() { unlink(path); }
+	ReadOnlyVolume& volume() { return *image.volume; }
+	string read(const string& file, uint64_t offset = 0)
+	{
+		string content(8192, 0);
+		content.resize(volume().openFile(file)->read(&content[0], content.size(), offset));
+		return content;
+	}
+};
+
+template <typename Error, typename Operation>
+void expect(Operation operation, const string& name)
+{
+	try
+	{
+		operation();
+	}
+	catch (const Error&)
+	{
+		return;
+	}
+	throw std::runtime_error(name + ": no error");
+}
+
+void testPlain()
+{
+	Opened disc(plainISO());
+	ReadOnlyVolume& volume = disc.volume();
+	CHECK(string(volume.filesystemKind()) == "cd9660" && volume.volumeName() == "TESTDISC");
+	uint64_t total, free;
+	volume.usage(total, free);
+	CHECK(volume.blockSize() == Sector && total == Sectors * Sector && free == 0);
+	const auto listing = volume.listDirectory("/");
+	CHECK(listing.size() == 4 && listing.count("BIG.BIN") && listing.count("EMPTY") && listing.count("HELLO.TXT"));
+	CHECK(disc.read("/HELLO.TXT") == "Hello\n" && disc.read("/HELLO.TXT", 2) == "llo\n");
+	CHECK(disc.read("/SUB/INNER.TXT") == "Hello\n" && disc.read("/EMPTY").empty());
+	CHECK(volume.stat("/BIG.BIN").st_size == off_t(Sector + 6));
+	CHECK(disc.read("/BIG.BIN", 2042) == "first|second" && disc.read("/BIG.BIN", Sector + 1) == "econd");
+	const auto file = volume.stat("/HELLO.TXT");
+	CHECK(S_ISREG(file.st_mode) && (file.st_mode & 0777) == 0444 && file.st_mtime == 981169506);
+	CHECK(S_ISDIR(volume.stat("/SUB").st_mode));
+	CHECK(volume.listXattr("/HELLO.TXT").empty());
+	expect<attribute_not_found_error>([&] { volume.getXattr("/HELLO.TXT", "x"); }, "xattr");
+	expect<file_not_found_error>([&] { volume.stat("/NONE"); }, "missing");
+	expect<not_a_directory_error>([&] { volume.stat("/HELLO.TXT/x"); }, "below a file");
+	expect<not_a_directory_error>([&] { volume.listDirectory("/HELLO.TXT"); }, "listing a file");
+	expect<is_a_directory_error>([&] { volume.openFile("/SUB"); }, "opening a directory");
+
+	// A zero length record ends a sector's records; the next sector still counts.
+	Bytes two = makeISO({});
+	put(two, 16 * Sector + 156 + 10, both32(2 * Sector));
+	put(two, (Root + 1) * Sector, hello);
+	CHECK(Opened(two).volume().listDirectory("/").count("HELLO.TXT"));
+}
+
+string ucs2(const string& ascii)
+{
+	string out;
+	for (char c : ascii)
+		out += string(1, 0) + c;
+	return out;
+}
+
+string susp(const string& signature, const string& body)
+{
+	return signature + char(body.size() + 4) + char(1) + body;
+}
+const string announce = susp("SP", "\xbe\xef" + string(1, 0));
+string nm(const string& name, int flags = 0) { return susp("NM", char(flags) + name); }
+string ce(uint32_t offset, uint32_t size) { return susp("CE", both32(Continuation) + both32(offset) + both32(size)); }
+string component(const string& name, int flags = 0) { return string(1, flags) + char(name.size()) + name; }
+
+void addJoliet(Bytes& image)
+{
+	descriptor(image, 17, 2, ucs2("Joliet Disc"), JolietRoot, "%/E");
+	descriptor(image, 18, 255, "", 0);
+	directory(image, JolietRoot, {record(ucs2("Long joliet name.txt;1"), Data, 6)});
+}
+
+void testNames()
+{
+	Bytes joliet = makeISO({hello});
+	addJoliet(joliet);
+	Opened disc(joliet);
+	CHECK(disc.volume().volumeName() == "Joliet Disc");
+	CHECK(disc.read("/Long joliet name.txt") == "Hello\n");
+
+	const string target = susp("SL", string(1, 0) + component("", 4) + component("ab", 1)) +
+			susp("SL", string(1, 0) + component("cd") + component("", 2) + component("e"));
+	Bytes image = makeISO({
+			record("A;1", Data, 6, 0, nm("Rock ", 1) + nm("Ridge") + susp("PX", both32(0104755))),
+			record("B;1", Data, 6, 0, ce(100, nm("continued").size())),
+			record("C;1", Data, 0, 0, nm("link") + target),
+			record("D;1", Data, 0, 0, nm("absolute") + susp("SL", string(1, 0) + component("", 8) + component("x"))),
+			record("E", Data, 0, 0, nm("moved") + susp("CL", both32(Deep))),
+			record("RR", Sub, Sector, 2, nm("rr_moved"))}, announce + susp("PX", both32(040700)));
+	put(image, Continuation * Sector + 100, nm("continued"));
+	directory(image, Deep, {record("F;1", Data, 6)});
+	directory(image, Sub, {record("G", Deep, Sector, 2, susp("RE", ""))});
+	addJoliet(image);
+	Opened rock(image);
+	ReadOnlyVolume& volume = rock.volume();
+	CHECK(volume.listDirectory("/").size() == 6 && rock.read("/Rock Ridge") == "Hello\n");
+	CHECK(volume.stat("/Rock Ridge").st_mode == (S_IFREG | 0755));
+	CHECK(volume.stat("/").st_mode == (S_IFDIR | 0700));
+	CHECK(rock.read("/continued") == "Hello\n");
+	CHECK(S_ISLNK(volume.stat("/link").st_mode) && rock.read("/link") == "../abcd/./e");
+	CHECK(volume.stat("/link").st_size == 11 && rock.read("/absolute") == "/x");
+	CHECK(S_ISDIR(volume.stat("/moved").st_mode) && rock.read("/moved/F") == "Hello\n");
+	CHECK(volume.listDirectory("/rr_moved").empty());
+}
+
+// The classic HFS fixture as an Apple partition map's second entry, after the ISO data.
+Bytes hybrid(const Bytes& hfs)
+{
+	Bytes image = plainISO();
+	const uint32_t first = image.size() / 512;
+	Block0 block{};
+	block.sbSig = htobe16(BLOCK0_SIGNATURE);
+	block.sbBlkSize = htobe16(512);
+	memcpy(image.data(), &block, sizeof(block));
+	DPME entry{};
+	entry.dpme_signature = htobe16(DPME_SIGNATURE);
+	entry.dpme_map_entries = htobe32(hfs.empty() ? 1 : 2);
+	entry.dpme_pblock_start = htobe32(1);
+	entry.dpme_pblocks = entry.dpme_lblocks = htobe32(63);
+	strcpy(entry.dpme_type, "Apple_partition_map");
+	memcpy(&image[512], &entry, sizeof(entry));
+	if (!hfs.empty())
+	{
+		entry.dpme_pblock_start = htobe32(first);
+		entry.dpme_pblocks = entry.dpme_lblocks = htobe32(hfs.size() / 512);
+		strcpy(entry.dpme_type, "Apple_HFS");
+		memcpy(&image[1024], &entry, sizeof(entry));
+		image.insert(image.end(), hfs.begin(), hfs.end());
+	}
+	return image;
+}
+
+string base64(const Bytes& data)
+{
+	const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	string out;
+	uint32_t bits = 0;
+	int count = 0;
+	for (uint8_t byte : data)
+	{
+		bits = bits << 8 | byte;
+		for (count += 8; count >= 6; count -= 6)
+			out += alphabet[(bits >> (count - 6)) & 63];
+	}
+	if (count)
+		out += alphabet[(bits << (6 - count)) & 63];
+	while (out.size() % 4)
+		out += '=';
+	return out;
+}
+
+// A UDIF image with one zlib compressed partition holding the whole disc.
+Bytes udif(const Bytes& disc)
+{
+	uLongf length = compressBound(disc.size());
+	Bytes image(length);
+	CHECK(compress2(image.data(), &length, disc.data(), disc.size(), 6) == Z_OK);
+	image.resize(length);
+	const uint64_t sectors = disc.size() / 512;
+	BLKXTable table{};
+	table.fUDIFBlocksSignature = htobe32(0x6d697368);
+	table.infoVersion = htobe32(1);
+	table.sectorCount = htobe64(sectors);
+	table.blocksRunCount = htobe32(2);
+	BLKXRun runs[2] = {};
+	runs[0].type = htobe32(uint32_t(RunType::Zlib));
+	runs[0].sectorCount = htobe64(sectors);
+	runs[0].compLength = htobe64(length);
+	runs[1].type = htobe32(uint32_t(RunType::Terminator));
+	runs[1].sectorStart = htobe64(sectors);
+	Bytes blkx(sizeof(table) + sizeof(runs));
+	memcpy(blkx.data(), &table, sizeof(table));
+	memcpy(blkx.data() + sizeof(table), runs, sizeof(runs));
+	const string xml = "<plist version=\"1.0\"><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>"
+			"<key>ID</key><string>0</string><key>Name</key><string>disc (Apple_ISO : 0)</string><key>Data</key><data>" +
+			base64(blkx) + "</data></dict></array></dict></dict></plist>";
+	UDIFResourceFile trailer{};
+	trailer.fUDIFSignature = htobe32(UDIF_SIGNATURE);
+	trailer.fUDIFXMLOffset = htobe64(image.size());
+	trailer.fUDIFXMLLength = htobe64(xml.size());
+	image.insert(image.end(), xml.begin(), xml.end());
+	const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&trailer);
+	image.insert(image.end(), bytes, bytes + sizeof(trailer));
+	return image;
+}
+
+void testContainers(const Bytes& hfs)
+{
+	CHECK(Opened(hybrid(hfs)).volume().volumeName() == "ClassicFixture");
+	Opened mapped(hybrid({}));
+	CHECK(mapped.volume().volumeName() == "TESTDISC" && mapped.read("/HELLO.TXT") == "Hello\n");
+	Opened compressed(udif(plainISO()));
+	CHECK(compressed.volume().volumeName() == "TESTDISC" && compressed.read("/HELLO.TXT") == "Hello\n");
+}
+}
+
+int main(int argc, char** argv)
+{
+	try
+	{
+		CHECK(argc == 2);
+		gzFile input = gzopen(argv[1], "rb");
+		CHECK(input != nullptr);
+		Bytes hfs, chunk(32768);
+		int count;
+		while ((count = gzread(input, chunk.data(), chunk.size())) > 0)
+			hfs.insert(hfs.end(), chunk.begin(), chunk.begin() + count);
+		gzclose(input);
+		CHECK(!hfs.empty());
+		testPlain();
+		testNames();
+		testContainers(hfs);
+	}
+	catch (const std::exception& error)
+	{
+		std::cerr << "FAIL: " << error.what() << std::endl;
+		return 1;
+	}
+	std::cout << "PASS" << std::endl;
+	return 0;
+}

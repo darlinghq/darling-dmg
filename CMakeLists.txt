@@ -107,6 +107,12 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(ClassicHFSStorageTest dmg)
 	add_test(NAME ClassicHFSStorageTest COMMAND ClassicHFSStorageTest)
 
+	add_executable(ISO9660Test test/test-iso9660.cpp)
+	target_include_directories(ISO9660Test PRIVATE src)
+	target_link_libraries(ISO9660Test dmg)
+	add_test(NAME ISO9660Test COMMAND ISO9660Test "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+	set_tests_properties(ISO9660Test PROPERTIES TIMEOUT 60)
+
 	add_executable(DiskCopy42Test test/test-diskcopy42.cpp)
 	target_include_directories(DiskCopy42Test PRIVATE src)
 	target_link_libraries(DiskCopy42Test dmg)
