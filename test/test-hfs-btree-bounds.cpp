@@ -144,13 +144,14 @@ int main(int argc, char** argv)
 	expect("sound-records", Tree(), true);
 	{
 		Tree tree;
-		tree.recordCount = 0xffff;
+		// more offsets than the node has room for
+		tree.rootKind = NodeKind::kBTLeafNode;
+		tree.recordCount = 300;
 		expect("record-count", tree, false);
 	}
 	{
 		Tree tree;
-		tree.recordCount = 0;
-		tree.record.offset = 0xfff0;
+		tree.recordCount = 0; // the one offset is that of the free space
 		expect("empty-index-node", tree, false);
 	}
 	{
