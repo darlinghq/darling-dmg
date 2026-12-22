@@ -113,6 +113,11 @@ if (WITH_DMG_TESTS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz"
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
 
+	add_executable(FuseErrorsTest test/test-fuse-errors.cpp)
+	target_include_directories(FuseErrorsTest PRIVATE src)
+	target_link_libraries(FuseErrorsTest -lfuse dmg)
+	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
+
 	if (APFS_FUSE_SOURCE_DIR)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
 		target_include_directories(ReadPathTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
