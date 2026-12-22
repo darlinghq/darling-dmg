@@ -106,7 +106,7 @@ void showHelp(const char* argv0)
 {
 	std::cerr << "Usage: " << argv0 << " <file> <mount-point> [fuse args]\n\n";
 	std::cerr << ".DMG files and raw disk images can be mounted.\n";
-	std::cerr << argv0 << " mounts HFS, HFS+, HFSX, and APFS (when enabled).\n";
+	std::cerr << argv0 << " mounts HFS, HFS+, HFSX, ISO 9660, and APFS (when enabled).\n";
 }
 
 
@@ -154,7 +154,9 @@ static int handle_exceptions_bsd(std::function<int()> func)
 	catch (const function_not_implemented_error& e)
 	{
 		std::cerr << "Error: " << e.what() << std::endl;
-		return -ENOSYS;
+		// Not ENOSYS: the kernel would take that as "no such operation" and, after one refused open(), never open
+		// a file of this mount again.
+		return -ENOTSUP;
 	}
 	catch (const io_error& e)
 	{
@@ -335,7 +337,7 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 #endif
 {
 #if defined(__APPLE__) && !defined(DARLING)
-	if (position > 0) return -ENOSYS; // it's not supported... yet. I think it doesn't happen anymore since osx use less ressource fork
+	if (position > 0) return -ENOTSUP; // it's not supported... yet. I think it doesn't happen anymore since osx use less ressource fork
 #endif
 
 	return handle_exceptions([&]() -> int {

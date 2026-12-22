@@ -5,7 +5,7 @@
 #include "DMGDecompressor.h"
 #include <memory>
 #include <algorithm>
-//#include <cstdio>
+#include <cstdio>
 #include <iostream>
 #include "SubReader.h"
 #include "exceptions.h"
@@ -142,8 +142,14 @@ int32_t DMGPartition::readRun(void* buf, int32_t runIndex, uint64_t offsetInSect
 				throw io_error("Error decompressing stream");
 			return count;
 		}
+		case RunType::LZMA:
+			throw io_error("LZMA is not yet supported (run type 0x80000008)");
 		default:
-			return 0;
+		{
+			char message[64];
+			snprintf(message, sizeof(message), "Unsupported run type 0x%08x", uint32_t(runType));
+			throw io_error(message);
+		}
 	}
 }
 
