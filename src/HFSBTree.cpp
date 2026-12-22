@@ -111,7 +111,9 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 
 			if (wildcard)
 			{
-				auto it = std::lower_bound(node.begin<Key>(), node.end<Key>(), indexKey, [=](const Key* keyA, const Key* keyB) { // can be equal to keyB
+				// wildcard comparators look at fixed fields only, so a neighbour with a bad key
+				// length must not fail the search
+				auto it = std::lower_bound(node.begin<Key>(true), node.end<Key>(true), indexKey, [=](const Key* keyA, const Key* keyB) { // can be equal to keyB
 					return comp(keyA, keyB) < 0;
 				});
 
