@@ -10,6 +10,7 @@
 #include "HFSBTreeNode.h"
 #include "HFSCatalogBTree.h"
 #include "HFSExtentsOverflowBTree.h"
+#include "HFSVolume.h"
 #include "exceptions.h"
 #include "hfs-btree-image.h"
 #include <algorithm>
@@ -93,8 +94,19 @@ void walk(const Tree& shape, const std::string& name)
 
 using Bytes = std::vector<uint8_t>;
 
-// A tree whose root (node 1) holds one record at the given offset, cut off at the end of
-// the node. An index root has one leaf (node 2), which holds no record.
+// One more record for node 1, at the given offset, cut off where the offsets begin
+void addRecord(Bytes& tree, const Bytes& record, uint16_t offset)
+{
+	uint8_t* root = &tree[NodeSize];
+	const uint16_t count = root[11] + 1;
+	put16(root + 10, count);
+	for (size_t i = 0; i < record.size() && offset + i < NodeSize - 2 * count; i++)
+		root[offset + i] = record[i];
+	put16(root + NodeSize - 2 * count, offset);
+}
+
+// A tree whose root (node 1) holds one record. An index root has one leaf (node 2),
+// which holds no record.
 Bytes oneRecord(const Bytes& record, uint16_t offset = 14, bool index = false)
 {
 	Bytes tree(3 * NodeSize);
@@ -104,14 +116,19 @@ Bytes oneRecord(const Bytes& record, uint16_t offset = 14, bool index = false)
 	put32(header + offsetof(BTHeaderRec, rootNode), 1);
 	put16(header + offsetof(BTHeaderRec, treeDepth), index ? 2 : 1);
 
-	uint8_t* root = &tree[NodeSize];
-	root[8] = uint8_t(index ? NodeKind::kBTIndexNode : NodeKind::kBTLeafNode);
-	put16(root + 10, 1);
-	for (size_t i = 0; i < record.size() && offset + i < NodeSize - 2; i++)
-		root[offset + i] = record[i];
-	put16(root + NodeSize - 2, offset);
+	tree[NodeSize + 8] = uint8_t(index ? NodeKind::kBTIndexNode : NodeKind::kBTLeafNode);
+	addRecord(tree, record, offset);
 	tree[2 * NodeSize + 8] = uint8_t(NodeKind::kBTLeafNode);
 	return tree;
+}
+
+// A record of another folder or file (99) whose key length leads out of the node
+Bytes damagedRecord(size_t numberAt)
+{
+	Bytes record(16);
+	put16(&record[0], 0xfff0);
+	put32(&record[numberAt], 99);
+	return record;
 }
 
 // The key of the root folder "A", then data of a folder or file record (folder ID 2)
@@ -161,12 +178,41 @@ void require(bool condition)
 		throw std::logic_error("wrong result");
 }
 
+// An HFS+ volume with no more than an empty extents tree
+std::shared_ptr<HFSVolume> emptyVolume()
+{
+	Bytes image(5 * NodeSize);
+	HFSPlusVolumeHeader header{};
+	uint8_t* bytes = reinterpret_cast<uint8_t*>(&header);
+	put16(bytes + offsetof(HFSPlusVolumeHeader, signature), HFSP_SIGNATURE);
+	put32(bytes + offsetof(HFSPlusVolumeHeader, blockSize), NodeSize);
+	put32(bytes + offsetof(HFSPlusVolumeHeader, extentsFile.logicalSize) + 4, NodeSize);
+	put32(bytes + offsetof(HFSPlusVolumeHeader, extentsFile.extents), 4); // first block
+	put32(bytes + offsetof(HFSPlusVolumeHeader, extentsFile.extents) + 4, 1); // block count
+	std::memcpy(&image[1024], &header, sizeof(header));
+
+	uint8_t* tree = &image[4 * NodeSize];
+	tree[8] = uint8_t(NodeKind::kBTHeaderNode);
+	put16(tree + sizeof(BTNodeDescriptor) + offsetof(BTHeaderRec, nodeSize), NodeSize);
+	return std::make_shared<HFSVolume>(std::make_shared<MemoryReader>(image));
+}
+
 void catalog(const Bytes& tree)
 {
+	auto volume = emptyVolume();
 	CacheZone zone(64);
-	HFSCatalogBTree catalog(std::make_shared<MemoryFork>(tree), nullptr, &zone);
+	HFSCatalogBTree catalog(std::make_shared<MemoryFork>(tree), volume.get(), &zone);
 	HFSPlusCatalogFileOrFolder root;
 	require(catalog.stat("", &root) == 0 && catalog.volumeName() == "A");
+}
+
+void listing(const Bytes& tree)
+{
+	auto volume = emptyVolume();
+	CacheZone zone(64);
+	HFSCatalogBTree catalog(std::make_shared<MemoryFork>(tree), volume.get(), &zone);
+	std::map<std::string, std::shared_ptr<HFSPlusCatalogFileOrFolder>> contents;
+	require(catalog.listDirectory("/", contents) == 0 && contents.size() == 1 && contents.count("B"));
 }
 
 void attributes(const Bytes& tree, bool byName)
@@ -286,6 +332,44 @@ int main(int argc, char** argv)
 		expect("child-number", tree, false);
 	}
 
+	check("catalog-sound", [] { catalog(oneRecord(catalogRecord(1))); }, true, nullptr);
+	check("catalog-other-parent-name", [] {
+		Bytes tree = oneRecord(catalogRecord(1));
+		addRecord(tree, damagedRecord(2), 150);
+		catalog(tree);
+	}, true, nullptr);
+	check("catalog-other-parent-list", [] {
+		Bytes file = catalogRecord(2); // "B" in the root folder
+		file.resize(2 + 8 + sizeof(HFSPlusCatalogFile));
+		put32(&file[2], kHFSRootFolderID);
+		put16(&file[8], 'B');
+		Bytes tree = oneRecord(catalogRecord(1));
+		addRecord(tree, file, 120);
+		addRecord(tree, damagedRecord(2), 400);
+		listing(tree);
+	}, true, nullptr);
+	check("attribute-other-file", [] {
+		Bytes tree = oneRecord(attributeRecord());
+		addRecord(tree, damagedRecord(4), 100);
+		attributes(tree, false);
+		attributes(tree, true);
+	}, true, nullptr);
+	check("extent-other-file", [] {
+		Bytes tree = oneRecord(extentRecord());
+		addRecord(tree, damagedRecord(4), 100);
+		extents(tree);
+	}, true, nullptr);
+
+	// index keys so close to the end that the comparators read their number past the node.
+	// The extents comparator looks at the fork type first, so its key starts earlier.
+	check("catalog-key-at-end", [] { catalog(oneRecord(Bytes(2), 508, true)); }, false, "BTree record outside its node");
+	check("extent-key-at-end", [] { extents(oneRecord(Bytes(2), 506, true)); }, false, "BTree record outside its node");
+	{
+		Tree tree;
+		tree.child = 100; // past the end of the tree
+		expect("child-past-tree", tree, false);
+	}
+
 	{
 		Tree tree;
 		tree.depth = 32;
@@ -301,11 +385,11 @@ int main(int argc, char** argv)
 
 	// A folder record which ends where the offsets begin: shorter than a file record
 	check("catalog-folder-at-end", [] { catalog(oneRecord(catalogRecord(1), 508 - 98)); }, true, nullptr);
-	check("catalog-name", [] { catalog(oneRecord(catalogRecord(1, 400))); }, false, "Catalog name longer than its key");
 	check("catalog-record-type", [] { catalog(oneRecord(catalogRecord(1, 1, 16), 494)); }, false, "BTree record outside its node");
 	check("catalog-folder-cut", [] { catalog(oneRecord(catalogRecord(1), 440)); }, false, "BTree record outside its node");
 	check("catalog-file-cut", [] { catalog(oneRecord(catalogRecord(2), 300)); }, false, "BTree record outside its node");
 
+	check("catalog-name", [] { catalog(oneRecord(catalogRecord(1, 400))); }, false, "Catalog name longer than its key");
 	check("attribute-sound", [] {
 		attributes(oneRecord(attributeRecord()), false);
 		attributes(oneRecord(attributeRecord()), true);
@@ -318,7 +402,6 @@ int main(int argc, char** argv)
 		put16(&record[0], 0xfff0);
 		attributes(oneRecord(record), true);
 	}, false, "BTree record outside its node");
-	// an index key two bytes before the end: the comparator reads its file number
 	check("attribute-key-at-end", [] { attributes(oneRecord(Bytes(2), 508, true), false); }, false,
 			"BTree record outside its node");
 	check("attribute-index-name", [] {

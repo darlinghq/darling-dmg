@@ -47,7 +47,7 @@ std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalo
 		HFSBTreeNode& leaf = *leafPtr;
 		for (int i = 0; i < leaf.recordCount(); i++)
 		{
-			HFSPlusAttributeKey* recordKey = leaf.getRecordKey<HFSPlusAttributeKey>(i);
+			HFSPlusAttributeKey* recordKey = leaf.getFixedKey<HFSPlusAttributeKey>(i);
 			HFSPlusAttributeDataInline* data;
 			std::vector<uint8_t> vecData;
 			std::string name;
@@ -94,12 +94,15 @@ bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrNa
 	HFSBTreeNode& leafNode = *leafNodePtr; // convenience
 	for (int i = 0; i < leafNode.recordCount(); i++)
 	{
-		HFSPlusAttributeKey* recordKey = leafNode.getRecordKey<HFSPlusAttributeKey>(i);
+		HFSPlusAttributeKey* recordKey = leafNode.getFixedKey<HFSPlusAttributeKey>(i);
 		HFSPlusAttributeDataInline* data;
 		
+		if (be(recordKey->fileID) != cnid)
+			continue;
+		recordKey = leafNode.getRecordKey<HFSPlusAttributeKey>(i);
 		UnicodeString recAttrName((char*)recordKey->attrName, nameLength(recordKey)*2, "UTF-16BE");
 
-		if (be(recordKey->fileID) == cnid && recAttrName == ucAttrName)
+		if (recAttrName == ucAttrName)
 		{
 			data = leafNode.getRecordData<HFSPlusAttributeDataInline>(i);
 			checkRecord(leafNode, data);

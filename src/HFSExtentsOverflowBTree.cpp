@@ -24,7 +24,7 @@ void HFSExtentsOverflowBTree::findExtentsForFile(HFSCatalogNodeID cnid, bool res
 		HFSBTreeNode& leaf = *leafPtr;
 		for (int i = 0; i < leaf.recordCount(); i++)
 		{
-			HFSPlusExtentKey* recordKey = leaf.getRecordKey<HFSPlusExtentKey>(i);
+			HFSPlusExtentKey* recordKey = leaf.getFixedKey<HFSPlusExtentKey>(i);
 			HFSPlusExtentDescriptor* extents;
 
 			if (recordKey->forkType != key.forkType || recordKey->fileID != key.fileID)
