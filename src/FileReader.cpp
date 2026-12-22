@@ -2,9 +2,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <cerrno>
 #include <cstring>
 #include <stdexcept>
-#include <iostream>
 #include "exceptions.h"
 
 FileReader::FileReader(const std::string& path)
@@ -14,10 +14,8 @@ FileReader::FileReader(const std::string& path)
 
 	if (m_fd == -1)
 	{
-#ifdef DEBUG
-		std::cerr << "Cannot open " << path << ": " << strerror(errno) << std::endl;
-#endif
-		throw file_not_found_error(path);
+		const char* reason = strerror(errno); // before anything else can change errno
+		throw file_not_found_error(path + ": " + reason);
 	}
 }
 
