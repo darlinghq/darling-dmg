@@ -43,6 +43,7 @@ set(dmg_sources
 	src/ClassicHFSBTree.cpp
 	src/ClassicHFSStorage.cpp
 	src/ClassicHFSVolume.cpp
+	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
 	src/MountPointName.cpp
