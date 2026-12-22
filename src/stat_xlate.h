@@ -12,6 +12,33 @@
 // it still links against host system's libfuse.so.
 // The stat and statvfs layouts differ between the two systems.
 
+// Linux's struct stat differs between architectures.
+#if defined(__aarch64__) || defined(__arm64__)
+// include/uapi/asm-generic/stat.h: mode and link count are 32 bit, in the other order than on x86_64
+struct linux_stat
+{
+	unsigned long st_dev;
+	unsigned long st_ino;
+	unsigned int st_mode;
+	unsigned int st_nlink;
+	unsigned int st_uid;
+	unsigned int st_gid;
+	unsigned long st_rdev;
+	unsigned long __pad1;
+	long st_size;
+	int st_blksize;
+	int __pad2;
+	long st_blocks;
+
+	unsigned long st_atime_sec;
+	unsigned long st_atime_nsec;
+	unsigned long st_mtime_sec;
+	unsigned long st_mtime_nsec;
+	unsigned long st_ctime_sec;
+	unsigned long st_ctime_nsec;
+	unsigned int unused[2];
+};
+#else
 struct linux_stat
 {
 	unsigned long st_dev;
@@ -35,6 +62,7 @@ struct linux_stat
 	unsigned long st_ctime_nsec;
 	long unused[3];
 };
+#endif
 
 static inline void bsd_stat_to_linux_stat(const struct stat* in, struct linux_stat* out)
 {
