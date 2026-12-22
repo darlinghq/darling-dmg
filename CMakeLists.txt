@@ -149,8 +149,12 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(FuseErrorsTest -lfuse dmg)
 	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
 
-	add_executable(StatXlateTest test/test-stat-xlate.cpp)
-	add_test(NAME StatXlateTest COMMAND StatXlateTest)
+	# stat_xlate.h has the layouts of these hosts
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$"
+			AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+		add_executable(StatXlateTest test/test-stat-xlate.cpp)
+		add_test(NAME StatXlateTest COMMAND StatXlateTest)
+	endif ()
 
 	add_executable(CachedReaderTest test/test-cached-reader.cpp)
 	target_include_directories(CachedReaderTest PRIVATE src)

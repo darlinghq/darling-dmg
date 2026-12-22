@@ -3,7 +3,9 @@
 // Under Darling the FUSE operations fill the host libfuse's structs through the layouts in stat_xlate.h.
 // Compares them with the host's own <sys/stat.h> and <sys/statvfs.h>.
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -67,7 +69,9 @@ int main()
 	// read back as the host does
 	linux_stat out{};
 	bsd_stat_to_linux_stat(&in, &out);
-	const struct stat& seen = *reinterpret_cast<const struct stat*>(&out);
+	// a copy, not a pointer of the other type: the compiler may assume the two structs do not overlap
+	struct stat seen{};
+	memcpy(&seen, &out, std::min(sizeof(seen), sizeof(out)));
 	check("st_dev", seen.st_dev, 1);
 	check("st_ino", seen.st_ino, 2);
 	check("st_mode", seen.st_mode, S_IFREG | 0444);
