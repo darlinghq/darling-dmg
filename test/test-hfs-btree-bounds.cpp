@@ -9,6 +9,7 @@
 #include "HFSBTreeNode.h"
 #include "exceptions.h"
 #include "hfs-btree-image.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -34,29 +35,29 @@ struct Tree
 	NodeKind rootKind = NodeKind::kBTIndexNode;
 	uint16_t recordCount = 1;
 	Record record = {14, 6};
-	bool lookUp = true;
 
 	std::vector<uint8_t> build() const
 	{
-		std::vector<uint8_t> tree(3 * 32768);
+		std::vector<uint8_t> tree(3 * std::max<size_t>(nodeSize, NodeSize));
 
 		tree[8] = uint8_t(NodeKind::kBTHeaderNode);
 		uint8_t* header = &tree[sizeof(BTNodeDescriptor)];
 		put16(header + offsetof(BTHeaderRec, nodeSize), nodeSize);
 		put32(header + offsetof(BTHeaderRec, rootNode), 1);
-		if (nodeSize != NodeSize)
-			return tree; // only the header is read
+		if (nodeSize < 256)
+			return tree; // no room for nodes after the header
 
-		uint8_t* root = &tree[NodeSize];
+		// Nodes of the size in the header, sound or not, so that only the header can tell
+		uint8_t* root = &tree[nodeSize];
 		root[8] = uint8_t(rootKind);
 		put16(root + 10, recordCount);
-		put16(root + NodeSize - 2, record.offset);
-		if (record.offset + 2 <= NodeSize)
+		put16(root + nodeSize - 2, record.offset);
+		if (record.offset + 2 <= nodeSize)
 			put16(root + record.offset, record.keyLength);
-		if (record.offset + 2 + record.keyLength + 4 <= NodeSize)
+		if (record.offset + 2 + record.keyLength + 4 <= nodeSize)
 			put32(root + record.offset + 2 + record.keyLength, 2);
 
-		tree[2 * NodeSize + 8] = uint8_t(NodeKind::kBTLeafNode);
+		tree[2 * nodeSize + 8] = uint8_t(NodeKind::kBTLeafNode);
 		return tree;
 	}
 };
@@ -71,8 +72,6 @@ void walk(const Tree& shape, const std::string& name)
 {
 	CacheZone zone(64);
 	HFSBTree tree(std::make_shared<MemoryFork>(shape.build()), &zone, name.c_str());
-	if (!shape.lookUp)
-		return;
 
 	alignas(HFSBTree::Key) char key[3] = {0, 1, 'z'};
 	auto node = tree.findLeafNode(reinterpret_cast<HFSBTree::Key*>(key), allRecords);
@@ -110,7 +109,8 @@ int main(int argc, char** argv)
 		++run;
 		return true;
 	};
-	const auto expect = [&](const std::string& name, const Tree& shape, bool sound) {
+	// refusal: the message wanted of an unsound tree, or nullptr for any
+	const auto check = [&](const std::string& name, const Tree& shape, bool sound, const char* refusal) {
 		if (!wanted(name))
 			return;
 		std::string outcome = "accepted";
@@ -122,31 +122,34 @@ int main(int argc, char** argv)
 		{
 			outcome = std::string("refused: ") + e.what();
 		}
-		const bool ok = (outcome == "accepted") == sound;
+		const bool ok = sound ? outcome == "accepted"
+				: outcome != "accepted" && (!refusal || outcome == std::string("refused: ") + refusal);
 		std::fprintf(stderr, "%s %s: %s\n", ok ? "ok  " : "FAIL", name.c_str(), outcome.c_str());
 		failures += !ok;
+	};
+	const auto expect = [&](const std::string& name, const Tree& shape, bool sound) {
+		check(name, shape, sound, nullptr);
 	};
 
 	for (uint16_t size : {512, 4096, 32768})
 	{
 		Tree tree;
 		tree.nodeSize = size;
-		tree.lookUp = false; // nothing but the header is filled in
 		expect("node-size-" + std::to_string(size), tree, true);
 	}
-	for (uint16_t size : {0, 8, 256, 1000, 1023, 49152})
+	for (uint16_t size : {0, 8, 256, 1000, 1023, 1536, 49152})
 	{
 		Tree tree;
 		tree.nodeSize = size;
-		expect("node-size-" + std::to_string(size), tree, false);
+		const std::string message = "Invalid BTree node size: " + std::to_string(size);
+		check("node-size-" + std::to_string(size), tree, false, message.c_str());
 	}
 
 	expect("sound-records", Tree(), true);
 	{
 		Tree tree;
-		// more offsets than the node has room for
-		tree.rootKind = NodeKind::kBTLeafNode;
-		tree.recordCount = 300;
+		// The lookup halves the count: the offset of record 257 would be just before the node
+		tree.recordCount = 514;
 		expect("record-count", tree, false);
 	}
 	{

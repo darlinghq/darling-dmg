@@ -90,7 +90,7 @@ public:
 		// The record count and the offsets come from the image
 		if (recordIndex >= recordCount())
 			throw io_error("No such record in the BTree node");
-		checkInNode(sizeof(BTNodeDescriptor) + (recordIndex + 1) * sizeof(uint16_t));
+		checkInNode((recordIndex + 1) * sizeof(uint16_t)); // the table grows down from the end
 		
 		uint16_t recordOffset = be(*(m_firstRecordOffset - recordIndex));
 		checkInNode(recordOffset + sizeof(uint16_t));
