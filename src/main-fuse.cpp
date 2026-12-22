@@ -88,6 +88,12 @@ int main(int argc, const char** argv)
 
 		return fuse_main(args.argc, args.argv, &ops, 0);
 	}
+	catch (const file_not_found_error& e)
+	{
+		// The image could not be opened, so nothing is known about its contents.
+		std::cerr << "Error: " << e.what() << std::endl;
+		return 1;
+	}
 	catch (const std::exception& e)
 	{
 		std::cerr << "Error: " << e.what() << std::endl;

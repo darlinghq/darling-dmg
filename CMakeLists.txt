@@ -137,6 +137,13 @@ if (WITH_DMG_TESTS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz"
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
 
+	add_test(NAME MissingImageTest COMMAND darling-dmg no-such-image.dmg mount-point)
+	set_tests_properties(MissingImageTest PROPERTIES
+		PASS_REGULAR_EXPRESSION "no-such-image.dmg: No such file or directory"
+		FAIL_REGULAR_EXPRESSION "Possible reasons")
+	add_test(NAME UnsupportedImageTest COMMAND darling-dmg "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" mount-point)
+	set_tests_properties(UnsupportedImageTest PROPERTIES PASS_REGULAR_EXPRESSION "Possible reasons")
+
 	add_executable(FuseErrorsTest test/test-fuse-errors.cpp)
 	target_include_directories(FuseErrorsTest PRIVATE src)
 	target_link_libraries(FuseErrorsTest -lfuse dmg)
