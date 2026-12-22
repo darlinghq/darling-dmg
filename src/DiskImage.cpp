@@ -189,8 +189,11 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 	}
 
 	// ISO 9660 comes last, so a hybrid disc opens its HFS volume. Its ISO part starts where the disk does:
-	// the file itself, unless that is a UDIF container.
-	if (!dynamic_cast<DMGDisk*>(image.partitions.get()) && openIfISO9660(image.file, image))
+	// the file itself, or the first block table of a UDIF container.
+	std::shared_ptr<Reader> diskStart = image.file;
+	if (auto dmg = dynamic_cast<DMGDisk*>(image.partitions.get()))
+		diskStart = dmg->readerForDiskStart();
+	if (diskStart && openIfISO9660(diskStart, image))
 		return;
 	// The volume's own signature decides, whatever the partition is called.
 	for (size_t i = 0; i < parts.size(); ++i)

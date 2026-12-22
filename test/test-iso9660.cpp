@@ -394,8 +394,9 @@ string base64(const Bytes& data)
 	return out;
 }
 
-// A UDIF image with one zlib compressed partition holding the whole disc.
-Bytes udif(const Bytes& disc)
+// A UDIF image with one zlib compressed partition holding the whole disc. With the ID -1, which is not listed among
+// the partitions, an empty free area follows it, as in a UDIF image converted from an ISO image.
+Bytes udif(const Bytes& disc, int id = 0)
 {
 	uLongf length = compressBound(disc.size());
 	Bytes image(length);
@@ -416,9 +417,27 @@ Bytes udif(const Bytes& disc)
 	Bytes blkx(sizeof(table) + sizeof(runs));
 	memcpy(blkx.data(), &table, sizeof(table));
 	memcpy(blkx.data() + sizeof(table), runs, sizeof(runs));
-	const string xml = "<plist version=\"1.0\"><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>"
-			"<key>ID</key><string>0</string><key>Name</key><string>disc (Some_Type : 0)</string><key>Data</key><data>" +
-			base64(blkx) + "</data></dict></array></dict></dict></plist>";
+	string entries = "<dict><key>ID</key><string>" + std::to_string(id) +
+			"</string><key>Name</key><string>disc (Some_Type : 0)</string><key>Data</key><data>" +
+			base64(blkx) + "</data></dict>";
+	if (id == -1)
+	{
+		BLKXTable free = table;
+		free.firstSectorNumber = htobe64(sectors);
+		free.sectorCount = htobe64(8);
+		BLKXRun freeRuns[2] = {};
+		freeRuns[0].type = htobe32(uint32_t(RunType::Unknown));
+		freeRuns[0].sectorCount = htobe64(8);
+		freeRuns[1].type = htobe32(uint32_t(RunType::Terminator));
+		freeRuns[1].sectorStart = htobe64(8);
+		Bytes freeBlkx(sizeof(free) + sizeof(freeRuns));
+		memcpy(freeBlkx.data(), &free, sizeof(free));
+		memcpy(freeBlkx.data() + sizeof(free), freeRuns, sizeof(freeRuns));
+		entries += "<dict><key>ID</key><string>0</string><key>Name</key><string> (Apple_Free : 1)</string>"
+				"<key>Data</key><data>" + base64(freeBlkx) + "</data></dict>";
+	}
+	const string xml = "<plist version=\"1.0\"><dict><key>resource-fork</key><dict><key>blkx</key><array>" + entries +
+			"</array></dict></dict></plist>";
 	UDIFResourceFile trailer{};
 	trailer.fUDIFSignature = htobe32(UDIF_SIGNATURE);
 	trailer.fUDIFXMLOffset = htobe64(image.size());
@@ -438,6 +457,8 @@ void testContainers(const Bytes& hfs)
 	CHECK(inside.volume().volumeName() == "TESTDISC" && inside.read("/HELLO.TXT") == "Hello\n");
 	Opened compressed(udif(plainISO()));
 	CHECK(compressed.volume().volumeName() == "TESTDISC" && compressed.read("/HELLO.TXT") == "Hello\n");
+	Opened unlisted(udif(plainISO(), -1));
+	CHECK(unlisted.volume().volumeName() == "TESTDISC" && unlisted.read("/HELLO.TXT") == "Hello\n");
 }
 
 // A partition which cannot be read leaves the result as it was without ISO 9660.
