@@ -334,8 +334,9 @@ int main(int argc, char** argv)
 
 	check("catalog-sound", [] { catalog(oneRecord(catalogRecord(1))); }, true, nullptr);
 	check("catalog-other-parent-name", [] {
-		Bytes tree = oneRecord(catalogRecord(1));
-		addRecord(tree, damagedRecord(2), 150);
+		// first in the node, so that the search for the root folder passes it
+		Bytes tree = oneRecord(damagedRecord(2), 150);
+		addRecord(tree, catalogRecord(1), 14);
 		catalog(tree);
 	}, true, nullptr);
 	check("catalog-other-parent-list", [] {
@@ -349,8 +350,9 @@ int main(int argc, char** argv)
 		listing(tree);
 	}, true, nullptr);
 	check("attribute-other-file", [] {
-		Bytes tree = oneRecord(attributeRecord());
-		addRecord(tree, damagedRecord(4), 100);
+		// first in the node, so that the lookup by name passes it
+		Bytes tree = oneRecord(damagedRecord(4), 100);
+		addRecord(tree, attributeRecord(), 14);
 		attributes(tree, false);
 		attributes(tree, true);
 	}, true, nullptr);
