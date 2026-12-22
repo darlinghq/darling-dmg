@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Read-only ISO 9660, from ECMA-119. The image is untrusted: every length and location is checked.
+// Read-only ISO 9660, from ECMA-119, with Joliet names (Microsoft's Joliet Specification) and Rock Ridge names,
+// modes and symbolic links (IEEE P1281 SUSP, P1282 RRIP). The image is untrusted: every length and location is
+// checked.
 
 #include "ISO9660Volume.h"
+#include "MemoryReader.h"
 #include "exceptions.h"
 #include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <set>
 #include <utility>
+#include <unicode/unistr.h>
 
 namespace
 {
@@ -17,6 +21,8 @@ constexpr uint64_t FirstDescriptor = 16 * SectorSize;
 constexpr unsigned MaxDescriptors = 64;
 constexpr uint32_t MaxDirectorySize = 16 * 1024 * 1024;
 constexpr size_t RecordHeaderSize = 33;
+constexpr unsigned MaxContinuations = 32;
+constexpr size_t MaxName = 1023, MaxLinkTarget = 4095;
 
 enum FileFlags { Directory = 0x02, Associated = 0x04, MultiExtent = 0x80 };
 
@@ -90,11 +96,12 @@ struct Node
 	uint64_t inode = 0; // where a directory's data, or a file's record, starts
 	time_t time = 0;
 	std::vector<Extent> extents;
+	std::string target; // of a symbolic link
 
 	bool directory() const { return S_ISDIR(mode); }
 	uint64_t size() const
 	{
-		uint64_t total = 0;
+		uint64_t total = target.size();
 		for (const Extent& extent : extents)
 			total += extent.size;
 		return total;
@@ -132,37 +139,130 @@ Node readRecord(const uint8_t* record, uint64_t position)
 	return node;
 }
 
-// "NAME.EXT;1" without the version, and without the dot of a name that has no extension.
-std::string primaryName(const uint8_t* identifier, size_t length)
+// Joliet names are big-endian UCS-2.
+std::string fromUCS2(const uint8_t* bytes, size_t length)
 {
-	std::string name(reinterpret_cast<const char*>(identifier), length);
-	name.erase(std::min(name.find(';'), name.size()));
-	if (!name.empty() && name.back() == '.')
-		name.pop_back();
+	icu::UnicodeString unicode;
+	for (size_t i = 0; i + 1 < length; i += 2)
+		unicode.append(char16_t(bytes[i] << 8 | bytes[i + 1]));
+	std::string utf8;
+	unicode.toUTF8String(utf8);
+	return utf8;
+}
+
+std::string volumeIdentifier(const uint8_t* descriptor, bool joliet)
+{
+	std::string name = joliet ? fromUCS2(descriptor + 40, 32) :
+			std::string(reinterpret_cast<const char*>(descriptor + 40), 32);
+	name.erase(name.find_last_not_of(std::string(" \0", 2)) + 1);
 	return name;
 }
 
-std::string volumeIdentifier(const uint8_t* descriptor)
+bool isJoliet(const uint8_t* descriptor)
 {
-	std::string name(reinterpret_cast<const char*>(descriptor + 40), 32);
-	name.erase(name.find_last_not_of(std::string(" \0", 2)) + 1);
-	return name;
+	// The escape sequences of UCS-2 levels 1 to 3.
+	const char* escape = reinterpret_cast<const char*>(descriptor + 88);
+	return descriptor[0] == 2 && escape[0] == '%' && escape[1] == '/' &&
+			(escape[2] == '@' || escape[2] == 'C' || escape[2] == 'E');
+}
+
+// What Rock Ridge adds to a directory record.
+struct RockRidge
+{
+	std::string name, target;
+	mode_t permissions = 0;
+	bool hasPermissions = false, symlink = false, relocated = false;
+	uint32_t childBlock = 0; // where a relocated directory really is
+};
+
+void addLinkComponents(RockRidge& entry, const uint8_t* p, size_t length, bool& separate)
+{
+	for (size_t at = 0; at < length;)
+	{
+		if (length - at < 2 || p[at + 1] > length - at - 2)
+			throw io_error("Invalid Rock Ridge symbolic link");
+		const uint8_t flags = p[at], size = p[at + 1];
+		if (separate)
+			entry.target += '/';
+		if (flags & 2)
+			entry.target += '.';
+		else if (flags & 4)
+			entry.target += "..";
+		else if (flags & 8)
+			entry.target += '/';
+		else
+			entry.target.append(reinterpret_cast<const char*>(p + at + 2), size);
+		// A continued component goes on in the next one, and the root already ends in a slash.
+		separate = !(flags & (1 | 8));
+		at += 2 + size;
+		if (entry.target.size() > MaxLinkTarget)
+			throw io_error("Rock Ridge symbolic link too long");
+	}
+}
+
+// The System Use Sharing Protocol entries of one record, following its continuation areas.
+RockRidge readSystemUse(Reader& reader, std::vector<uint8_t> area)
+{
+	RockRidge entry;
+	bool separate = false;
+	for (unsigned continuations = 0;; ++continuations)
+	{
+		Extent next{};
+		for (size_t at = 0; at + 4 <= area.size() && area[at] != 0; at += area[at + 2])
+		{
+			const uint8_t* p = area.data() + at;
+			const size_t length = p[2];
+			if (length < 4 || length > area.size() - at)
+				throw io_error("Invalid ISO 9660 system use entry");
+			const std::string signature(reinterpret_cast<const char*>(p), 2);
+			if (signature == "ST")
+				break;
+			if (signature == "CE" && length >= 28)
+				next = {uint64_t(le32(p + 4)) * SectorSize + le32(p + 12), le32(p + 20)};
+			else if (signature == "NM" && length >= 5 && !(p[4] & (2 | 4)))
+				entry.name.append(reinterpret_cast<const char*>(p + 5), length - 5);
+			else if (signature == "PX" && length >= 12)
+			{
+				entry.permissions = le32(p + 4) & 0777;
+				entry.hasPermissions = true;
+			}
+			else if (signature == "SL" && length >= 5)
+			{
+				entry.symlink = true;
+				addLinkComponents(entry, p + 5, length - 5, separate);
+			}
+			else if (signature == "CL" && length >= 12)
+				entry.childBlock = le32(p + 4);
+			else if (signature == "RE")
+				entry.relocated = true;
+			if (entry.name.size() > MaxName)
+				throw io_error("Rock Ridge name too long");
+		}
+		if (!next.size)
+			return entry;
+		if (continuations == MaxContinuations || next.size > SectorSize)
+			throw io_error("Invalid ISO 9660 continuation area");
+		area.resize(next.size);
+		readExact(reader, area.data(), area.size(), next.offset);
+	}
 }
 
 class Volume final : public ReadOnlyVolume
 {
 public:
-	Volume(std::shared_ptr<Reader> reader, const uint8_t* descriptor)
-		: m_reader(std::move(reader)), m_name(volumeIdentifier(descriptor)),
-		  m_totalBytes(uint64_t(le32(descriptor + 80)) * SectorSize)
+	Volume(std::shared_ptr<Reader> reader, const uint8_t* primary, const uint8_t* joliet)
+		: m_reader(std::move(reader)), m_name(volumeIdentifier(joliet ? joliet : primary, joliet != nullptr)),
+		  m_totalBytes(uint64_t(le32(primary + 80)) * SectorSize)
 	{
-		if (le16(descriptor + 128) != SectorSize)
-			throw function_not_implemented_error("Unsupported ISO 9660 logical block size");
-		const uint8_t* root = descriptor + 156;
-		if (root[0] < RecordHeaderSize + 1 || !(root[25] & Directory))
-			throw io_error("Invalid ISO 9660 root directory record");
-		m_root = readRecord(root, 0);
-		checkDirectory(m_root);
+		setRoot(primary);
+		// Rock Ridge is in the primary tree, announced by an "SP" entry in the root's own record. It says more
+		// than Joliet, so Joliet is used only without it.
+		findSystemUse();
+		if (!m_systemUse && joliet)
+		{
+			m_joliet = true;
+			setRoot(joliet);
+		}
 	}
 
 	const char* filesystemKind() const override { return "cd9660"; }
@@ -192,6 +292,8 @@ public:
 		const Node node = resolve(path);
 		if (node.directory())
 			throw is_a_directory_error(path);
+		if (S_ISLNK(node.mode))
+			return std::make_shared<MemoryReader>(reinterpret_cast<const uint8_t*>(node.target.data()), node.target.size());
 		return std::make_shared<ExtentReader>(m_reader, node.extents);
 	}
 
@@ -208,6 +310,34 @@ public:
 	}
 
 private:
+	void setRoot(const uint8_t* descriptor)
+	{
+		if (le16(descriptor + 128) != SectorSize)
+			throw function_not_implemented_error("Unsupported ISO 9660 logical block size");
+		const uint8_t* root = descriptor + 156;
+		if (root[0] < RecordHeaderSize + 1 || !(root[25] & Directory))
+			throw io_error("Invalid ISO 9660 root directory record");
+		m_root = readRecord(root, 0);
+		checkDirectory(m_root);
+	}
+
+	void findSystemUse()
+	{
+		uint8_t sector[SectorSize];
+		const size_t available = std::min<uint64_t>(SectorSize, m_root.size());
+		readExact(*m_reader, sector, available, m_root.extents.front().offset);
+		// The "." record: a one byte identifier, then "SP", length 7, version, BE EF, bytes to skip elsewhere.
+		constexpr size_t at = RecordHeaderSize + 1;
+		if (available < at + 7 || sector[0] < at + 7 || sector[0] > available ||
+				memcmp(sector + at, "SP\x07\x01\xbe\xef", 6) != 0)
+			return;
+		m_systemUse = true;
+		m_skip = sector[at + 6];
+		const RockRidge root = readSystemUse(*m_reader, {sector + at, sector + sector[0]});
+		if (root.hasPermissions)
+			m_root.mode = S_IFDIR | root.permissions;
+	}
+
 	static struct stat nodeStat(const Node& node)
 	{
 		struct stat result{};
@@ -275,7 +405,14 @@ private:
 				}
 				section.clear();
 
-				const std::string name = primaryName(identifier, identifierLength);
+				std::string name = m_joliet ? fromUCS2(identifier, identifierLength) :
+						std::string(reinterpret_cast<const char*>(identifier), identifierLength);
+				// Drop the version, and the dot of a primary name that has no extension.
+				name.erase(std::min(name.find(';'), name.size()));
+				if (!m_joliet && !name.empty() && name.back() == '.')
+					name.pop_back();
+				if (m_systemUse && !applyRockRidge(record, name, file))
+					continue;
 				if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
 						name.find('\0') != std::string::npos)
 					throw io_error("Invalid ISO 9660 file name");
@@ -286,6 +423,41 @@ private:
 		if (!section.empty())
 			throw io_error("Incomplete multi-extent ISO 9660 file");
 		return children;
+	}
+
+	// False for a directory's old place, which is hidden.
+	bool applyRockRidge(const uint8_t* record, std::string& name, Node& node) const
+	{
+		const size_t identifierEnd = RecordHeaderSize + record[32] + !(record[32] & 1);
+		const size_t start = identifierEnd + m_skip;
+		if (start >= record[0])
+			return true;
+		RockRidge entry = readSystemUse(*m_reader, {record + start, record + record[0]});
+		if (entry.relocated)
+			return false;
+		if (!entry.name.empty())
+			name = std::move(entry.name);
+		if (entry.childBlock)
+		{
+			// The length of a relocated directory is in its own "." record.
+			uint8_t self[RecordHeaderSize + 1];
+			const uint64_t offset = uint64_t(entry.childBlock) * SectorSize;
+			readExact(*m_reader, self, sizeof(self), offset);
+			if (self[0] < sizeof(self))
+				throw io_error("Invalid relocated ISO 9660 directory");
+			node.mode = S_IFDIR | 0555;
+			node.inode = offset;
+			node.extents = {{offset, le32(self + 10)}};
+		}
+		if (entry.symlink)
+		{
+			node.mode = S_IFLNK | 0777;
+			node.target = std::move(entry.target);
+			node.extents.clear();
+		}
+		if (entry.hasPermissions)
+			node.mode = (node.mode & S_IFMT) | entry.permissions;
+		return true;
 	}
 
 	Node resolve(const std::string& path) const
@@ -317,14 +489,16 @@ private:
 	std::string m_name;
 	uint64_t m_totalBytes;
 	Node m_root;
+	bool m_joliet = false, m_systemUse = false;
+	size_t m_skip = 0;
 };
 }
 
 std::shared_ptr<ReadOnlyVolume> openISO9660Volume(std::shared_ptr<Reader> reader)
 {
 	// The descriptors start at sector 16 and end with a terminator.
-	uint8_t descriptor[SectorSize], primary[SectorSize];
-	bool found = false;
+	uint8_t descriptor[SectorSize], primary[SectorSize], joliet[SectorSize];
+	bool found = false, hasJoliet = false;
 	for (unsigned i = 0; i < MaxDescriptors; ++i)
 	{
 		const auto read = reader->read(descriptor, SectorSize, FirstDescriptor + i * SectorSize);
@@ -341,8 +515,13 @@ std::shared_ptr<ReadOnlyVolume> openISO9660Volume(std::shared_ptr<Reader> reader
 			memcpy(primary, descriptor, SectorSize);
 			found = true;
 		}
+		else if (isJoliet(descriptor) && !hasJoliet)
+		{
+			memcpy(joliet, descriptor, SectorSize);
+			hasJoliet = true;
+		}
 	}
 	if (!found)
 		throw io_error("ISO 9660 image without a primary volume descriptor");
-	return std::make_shared<Volume>(std::move(reader), primary);
+	return std::make_shared<Volume>(std::move(reader), primary, hasJoliet ? joliet : nullptr);
 }
