@@ -106,6 +106,12 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(ClassicHFSStorageTest dmg)
 	add_test(NAME ClassicHFSStorageTest COMMAND ClassicHFSStorageTest)
 
+	add_executable(DiskCopy42Test test/test-diskcopy42.cpp)
+	target_include_directories(DiskCopy42Test PRIVATE src)
+	target_link_libraries(DiskCopy42Test dmg)
+	add_test(NAME DiskCopy42Test COMMAND DiskCopy42Test
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
 	add_executable(ClassicHFSReadPathTest test/test-classic-hfs-read-path.cpp)
 	target_include_directories(ClassicHFSReadPathTest PRIVATE src)
 	target_link_libraries(ClassicHFSReadPathTest dmg)

@@ -8,9 +8,12 @@
 #include "GPTDisk.h"
 #include "DMGDisk.h"
 #include "FileReader.h"
+#include "SubReader.h"
 #include "be.h"
 #include "exceptions.h"
 #include <string.h>
+#include <algorithm>
+#include <vector>
 
 static std::shared_ptr<Reader> partitionReader(const DiskImage& image, size_t index)
 {
@@ -67,6 +70,54 @@ static bool openIfAPFS(const std::shared_ptr<Reader>& reader, DiskImage& image)
 #endif
 }
 
+// Apple DiskCopy 4.2, as in Apple II File Type Note $E0/$0005: this header, the disk's sectors, then optional
+// tag bytes, all integers big-endian.
+struct DiskCopy42Header
+{
+	uint8_t diskName[64]; // Pascal string
+	uint32_t dataSize, tagSize, dataChecksum, tagChecksum;
+	uint8_t diskFormat, formatByte;
+	uint16_t magic;
+};
+static_assert(sizeof(DiskCopy42Header) == 84, "DiskCopy 4.2 header layout");
+
+// The disk inside a DiskCopy 4.2 image, or null if the file is not one.
+static std::shared_ptr<Reader> openDiskCopy42(const std::shared_ptr<Reader>& file)
+{
+	DiskCopy42Header header;
+	if (file->read(&header, sizeof(header), 0) != sizeof(header))
+		return nullptr;
+	const uint64_t dataSize = be(header.dataSize), tagSize = be(header.tagSize);
+	// The magic number is only two bytes, so the other fields must agree as well.
+	if (be(header.magic) != 0x0100 || header.diskName[0] >= sizeof(header.diskName)
+			|| dataSize == 0 || dataSize % 512 != 0 || (tagSize != 0 && tagSize != dataSize / 512 * 12))
+		return nullptr;
+	const uint64_t expected = sizeof(header) + dataSize + tagSize;
+	if (file->length() < expected)
+		throw io_error("Truncated DiskCopy 4.2 image");
+	if (file->length() > expected)
+		return nullptr;
+
+	auto disk = std::make_shared<SubReader>(file, sizeof(header), dataSize);
+	// For each big-endian 16-bit word of the data: add it, then rotate the sum right by one bit.
+	std::vector<uint8_t> chunk(65536);
+	uint32_t checksum = 0;
+	for (uint64_t offset = 0; offset < dataSize; offset += chunk.size())
+	{
+		const int32_t count = std::min<uint64_t>(chunk.size(), dataSize - offset);
+		if (disk->read(chunk.data(), count, offset) != count)
+			throw io_error("Cannot read the DiskCopy 4.2 image data");
+		for (int32_t i = 0; i < count; i += 2)
+		{
+			checksum += chunk[i] << 8 | chunk[i + 1];
+			checksum = checksum >> 1 | checksum << 31;
+		}
+	}
+	if (checksum != be(header.dataChecksum))
+		throw io_error("DiskCopy 4.2 data checksum mismatch");
+	return disk;
+}
+
 int DiskImage::duplicateDescriptor(int minimum) const
 {
 	// openDiskImage constructs file from a FileReader before opening the volume.
@@ -89,6 +140,14 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 		image.volume = openIfHFS(image.file);
 		if (image.volume || openIfAPFS(image.file, image))
 			return;
+		// Tried last, so that no file which opens without this changes.
+		if (auto disk = openDiskCopy42(image.file))
+		{
+			image.volume = openIfHFS(disk);
+			if (image.volume)
+				return;
+			throw function_not_implemented_error("No HFS volume in DiskCopy 4.2 image");
+		}
 		throw function_not_implemented_error("Unsupported file format");
 	}
 
