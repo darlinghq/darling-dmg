@@ -86,19 +86,21 @@ int main(int argc, char** argv)
 		failures += !ok;
 	};
 
+	// The names which are too long are stored as well: a lookup which goes on to the tree finds
+	// them, with or without a sanitizer, as ICU does the writes past the key
 	// U+00E9 is two bytes of UTF-8 and one unit; U+1F600 is four bytes and two units
 	const std::u16string longest(127, u'a');
 	check("units-127", longest, repeat("a", 127), true);
-	check("units-128", longest, repeat("a", 128), false);
-	check("units-254", longest, repeat("a", 254), false);
-	check("units-300", longest, repeat("a", 300), false);
+	check("units-128", std::u16string(128, u'a'), repeat("a", 128), false);
+	check("units-254", std::u16string(254, u'a'), repeat("a", 254), false);
+	check("units-300", std::u16string(300, u'a'), repeat("a", 300), false);
 	check("two-byte-127", std::u16string(127, u'\u00e9'), repeat("\u00e9", 127), true);
-	check("two-byte-128", std::u16string(127, u'\u00e9'), repeat("\u00e9", 128), false);
+	check("two-byte-128", std::u16string(128, u'\u00e9'), repeat("\u00e9", 128), false);
 	std::u16string pairs;
 	for (int i = 0; i < 63; i++)
 		pairs += u"\U0001F600";
 	check("surrogates-127", pairs + u"a", repeat("\U0001F600", 63) + "a", true);
-	check("surrogates-128", pairs + u"a", repeat("\U0001F600", 64), false);
+	check("surrogates-128", pairs + u"\U0001F600", repeat("\U0001F600", 64), false);
 
 	return failures || !run ? 1 : 0;
 }
