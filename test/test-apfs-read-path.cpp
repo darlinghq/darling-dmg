@@ -68,13 +68,16 @@ static int checkRawGPT(const DiskImage& udif)
 	const char* dir = std::getenv("TMPDIR");
 	std::string path = std::string(dir ? dir : "/tmp") + "/apfs-gpt-test-XXXXXX";
 	const int fd = mkstemp(&path[0]);
-	if (fd < 0 || write(fd, raw.data(), raw.size()) != ssize_t(raw.size()))
+	if (fd < 0)
+		return fail("creating the raw image");
+	// unlinked at once: nothing stays behind however the test ends
+	unlink(path.c_str());
+	if (write(fd, raw.data(), raw.size()) != ssize_t(raw.size()))
 		return fail("writing the raw image");
-	close(fd);
 
 	DiskImage image;
-	openDiskImage(path.c_str(), image);
-	unlink(path.c_str());
+	openDiskImage(fd, image);
+	close(fd);
 	return checkVolume(image);
 }
 
