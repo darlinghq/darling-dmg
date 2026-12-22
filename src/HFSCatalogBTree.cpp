@@ -4,6 +4,7 @@
 #include <unicode/unistr.h>
 #include "unichar.h"
 #include <sstream>
+#include <cstddef>
 #include <cstring>
 using icu::UnicodeString;
 static const int MAX_SYMLINKS = 50;
@@ -304,6 +305,14 @@ int HFSCatalogBTree::stat(std::string path, HFSPlusCatalogFileOrFolder* s)
 }
 extern int mustbreak;
 
+// The name is part of the key, and the key is within the node
+static void checkName(const HFSPlusCatalogKey* key)
+{
+	if (offsetof(HFSPlusCatalogKey, nodeName.string) + be(key->nodeName.length) * sizeof(unichar)
+			> sizeof(key->keyLength) + be(key->keyLength))
+		throw io_error("Catalog name longer than its key");
+}
+
 void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId(std::shared_ptr<HFSBTreeNode> leafNodePtr, HFSCatalogNodeID cnid, std::map<std::string, std::shared_ptr<HFSPlusCatalogFileOrFolder>>& map)
 {
 	appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentIdAndName(leafNodePtr, cnid, "", map);
@@ -318,7 +327,7 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 		RecordType recType;
 
 		recordKey = leafNodePtr->getRecordKey<HFSPlusCatalogKey>(i);
-		ff = leafNodePtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
+		ff = leafNodePtr->getRecordData<HFSPlusCatalogFileOrFolder>(i, sizeof(RecordType));
 
 		recType = be(ff->folder.recordType);
 		//{
@@ -335,6 +344,7 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 				// do NOT skip "\0\0\0\0HFS+ Private Data", we need it to get is folderID in constructor
 				if ( /* recordKey->nodeName.string[0] != 0 &&*/ be(recordKey->parentID) == cnid)
 				{
+					checkName(recordKey);
 					bool equal = name.empty();
 					if (!equal)
 					{
@@ -347,7 +357,12 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 					if (equal)
 					{
 						std::string name = UnicharToString(recordKey->nodeName);
-						map[name] = std::shared_ptr<HFSPlusCatalogFileOrFolder>(leafNodePtr, ff); // retain leafPtr, act as a HFSPlusCatalogFileOrFolder
+						// A folder record is shorter than the union, which callers copy whole
+						const size_t size = recType == RecordType::kHFSPlusFolderRecord
+								? sizeof(HFSPlusCatalogFolder) : sizeof(HFSPlusCatalogFile);
+						auto record = std::make_shared<HFSPlusCatalogFileOrFolder>();
+						memcpy(record.get(), leafNodePtr->getRecordData<char>(i, size), size);
+						map[name] = record;
 					}
 				}
 				//else

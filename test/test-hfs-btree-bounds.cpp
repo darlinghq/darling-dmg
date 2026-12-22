@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// B-trees whose sizes and offsets would lead a reader outside a node, or to the
-// wrong node. Build with -fsanitize=address,undefined to see such reads. An
+// B-trees whose sizes and offsets would lead a reader outside a node, to the
+// wrong node, or round in circles. Build with -fsanitize=address,undefined to see such reads. An
 // argument runs one case only.
 
 #include "CacheZone.h"
+#include "HFSAttributeBTree.h"
 #include "HFSBTree.h"
 #include "HFSBTreeNode.h"
+#include "HFSCatalogBTree.h"
+#include "HFSExtentsOverflowBTree.h"
 #include "exceptions.h"
 #include "hfs-btree-image.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -35,6 +39,8 @@ struct Tree
 	NodeKind rootKind = NodeKind::kBTIndexNode;
 	uint16_t recordCount = 1;
 	Record record = {14, 6};
+	uint32_t child = 2;
+	uint16_t depth = 2;
 
 	std::vector<uint8_t> build() const
 	{
@@ -44,6 +50,7 @@ struct Tree
 		uint8_t* header = &tree[sizeof(BTNodeDescriptor)];
 		put16(header + offsetof(BTHeaderRec, nodeSize), nodeSize);
 		put32(header + offsetof(BTHeaderRec, rootNode), 1);
+		put16(header + offsetof(BTHeaderRec, treeDepth), depth);
 		if (nodeSize < 256)
 			return tree; // no room for nodes after the header
 
@@ -55,7 +62,7 @@ struct Tree
 		if (record.offset + 2 <= nodeSize)
 			put16(root + record.offset, record.keyLength);
 		if (record.offset + 2 + record.keyLength + 4 <= nodeSize)
-			put32(root + record.offset + 2 + record.keyLength, 2);
+			put32(root + record.offset + 2 + record.keyLength, child);
 
 		tree[2 * nodeSize + 8] = uint8_t(NodeKind::kBTLeafNode);
 		return tree;
@@ -84,6 +91,104 @@ void walk(const Tree& shape, const std::string& name)
 	}
 }
 
+using Bytes = std::vector<uint8_t>;
+
+// A tree whose root (node 1) holds one record at the given offset, cut off at the end of
+// the node. An index root has one leaf (node 2), which holds no record.
+Bytes oneRecord(const Bytes& record, uint16_t offset = 14, bool index = false)
+{
+	Bytes tree(3 * NodeSize);
+	tree[8] = uint8_t(NodeKind::kBTHeaderNode);
+	uint8_t* header = &tree[sizeof(BTNodeDescriptor)];
+	put16(header + offsetof(BTHeaderRec, nodeSize), NodeSize);
+	put32(header + offsetof(BTHeaderRec, rootNode), 1);
+	put16(header + offsetof(BTHeaderRec, treeDepth), index ? 2 : 1);
+
+	uint8_t* root = &tree[NodeSize];
+	root[8] = uint8_t(index ? NodeKind::kBTIndexNode : NodeKind::kBTLeafNode);
+	put16(root + 10, 1);
+	for (size_t i = 0; i < record.size() && offset + i < NodeSize - 2; i++)
+		root[offset + i] = record[i];
+	put16(root + NodeSize - 2, offset);
+	tree[2 * NodeSize + 8] = uint8_t(NodeKind::kBTLeafNode);
+	return tree;
+}
+
+// The key of the root folder "A", then data of a folder or file record (folder ID 2)
+Bytes catalogRecord(uint16_t type, uint16_t nameLength = 1, uint16_t keyLength = 8)
+{
+	Bytes record(2 + keyLength + sizeof(HFSPlusCatalogFolder));
+	put16(&record[0], keyLength);
+	put32(&record[2], kHFSRootParentID);
+	put16(&record[6], nameLength);
+	put16(&record[8], 'A');
+	put16(&record[2 + keyLength], type);
+	put32(&record[2 + keyLength + 8], kHFSRootFolderID);
+	return record;
+}
+
+// The inline attribute "x" of file 5 with the value "v"
+Bytes attributeRecord(uint16_t nameLength = 1)
+{
+	Bytes record(16 + 16 + 2);
+	put16(&record[0], 14);
+	put32(&record[4], 5);
+	put16(&record[12], nameLength);
+	put16(&record[14], 'x');
+	put32(&record[16], kHFSPlusAttrInlineData);
+	put32(&record[16 + 12], 1);
+	record[16 + 16] = 'v';
+	return record;
+}
+
+// Two extents of the data fork of file 5
+Bytes extentRecord()
+{
+	Bytes record(12 + 8 * sizeof(HFSPlusExtentDescriptor));
+	put16(&record[0], 10);
+	put32(&record[4], 5);
+	for (int extent = 0; extent < 2; extent++)
+	{
+		put32(&record[12 + 8 * extent], 100 + extent);
+		put32(&record[16 + 8 * extent], 1);
+	}
+	return record;
+}
+
+void require(bool condition)
+{
+	if (!condition)
+		throw std::logic_error("wrong result");
+}
+
+void catalog(const Bytes& tree)
+{
+	CacheZone zone(64);
+	HFSCatalogBTree catalog(std::make_shared<MemoryFork>(tree), nullptr, &zone);
+	HFSPlusCatalogFileOrFolder root;
+	require(catalog.stat("", &root) == 0 && catalog.volumeName() == "A");
+}
+
+void attributes(const Bytes& tree, bool byName)
+{
+	CacheZone zone(64);
+	HFSAttributeBTree attributes(std::make_shared<MemoryFork>(tree), &zone);
+	std::vector<uint8_t> value;
+	if (byName)
+		require(attributes.getattr(5, "x", value) && value.size() == 1);
+	else
+		require(attributes.getattr(5).at("x").size() == 1);
+}
+
+void extents(const Bytes& tree)
+{
+	CacheZone zone(64);
+	HFSExtentsOverflowBTree extents(std::make_shared<MemoryFork>(tree), &zone);
+	std::vector<HFSPlusExtentDescriptor> found;
+	extents.findExtentsForFile(5, false, 0, found);
+	require(found.size() == 2);
+}
+
 // A reader of any size which holds empty leaf nodes and notes where it was read
 class FarReader : public Reader
 {
@@ -110,13 +215,13 @@ int main(int argc, char** argv)
 		return true;
 	};
 	// refusal: the message wanted of an unsound tree, or nullptr for any
-	const auto check = [&](const std::string& name, const Tree& shape, bool sound, const char* refusal) {
+	const auto check = [&](const std::string& name, const std::function<void()>& read, bool sound, const char* refusal) {
 		if (!wanted(name))
 			return;
 		std::string outcome = "accepted";
 		try
 		{
-			walk(shape, name);
+			read();
 		}
 		catch (const io_error& e)
 		{
@@ -128,7 +233,7 @@ int main(int argc, char** argv)
 		failures += !ok;
 	};
 	const auto expect = [&](const std::string& name, const Tree& shape, bool sound) {
-		check(name, shape, sound, nullptr);
+		check(name, [&] { walk(shape, name); }, sound, nullptr);
 	};
 
 	for (uint16_t size : {512, 4096, 32768})
@@ -142,7 +247,8 @@ int main(int argc, char** argv)
 		Tree tree;
 		tree.nodeSize = size;
 		const std::string message = "Invalid BTree node size: " + std::to_string(size);
-		check("node-size-" + std::to_string(size), tree, false, message.c_str());
+		const std::string name = "node-size-" + std::to_string(size);
+		check(name, [&] { walk(tree, name); }, false, message.c_str());
 	}
 
 	expect("sound-records", Tree(), true);
@@ -165,7 +271,7 @@ int main(int argc, char** argv)
 	{
 		Tree tree;
 		tree.rootKind = NodeKind::kBTLeafNode;
-		tree.record.offset = NodeSize - 1;
+		tree.record = {500, 2}; // the fixed fields of a key there end past the node
 		expect("record-offset-at-end", tree, false);
 	}
 	{
@@ -176,9 +282,46 @@ int main(int argc, char** argv)
 	}
 	{
 		Tree tree;
-		tree.record = {500, 8}; // the node number would end two bytes past the node
+		tree.record = {490, 18}; // the node number would end two bytes past the node
 		expect("child-number", tree, false);
 	}
+
+	{
+		Tree tree;
+		tree.depth = 32;
+		expect("tree-depth-32", tree, true);
+		tree.depth = 33;
+		check("tree-depth-33", [&] { walk(tree, "tree-depth-33"); }, false, "Invalid BTree depth: 33");
+	}
+	{
+		Tree tree;
+		tree.child = 1; // the root
+		expect("index-cycle", tree, false);
+	}
+
+	// A folder record which ends where the offsets begin: shorter than a file record
+	check("catalog-folder-at-end", [] { catalog(oneRecord(catalogRecord(1), 508 - 98)); }, true, nullptr);
+	check("catalog-name", [] { catalog(oneRecord(catalogRecord(1, 400))); }, false, nullptr);
+	check("catalog-record-type", [] { catalog(oneRecord(catalogRecord(1, 1, 16), 494)); }, false, nullptr);
+	check("catalog-folder-cut", [] { catalog(oneRecord(catalogRecord(1), 440)); }, false, nullptr);
+	check("catalog-file-cut", [] { catalog(oneRecord(catalogRecord(2), 300)); }, false, nullptr);
+
+	check("attribute-sound", [] {
+		attributes(oneRecord(attributeRecord()), false);
+		attributes(oneRecord(attributeRecord()), true);
+	}, true, nullptr);
+	check("attribute-name", [] { attributes(oneRecord(attributeRecord(400)), false); }, false, nullptr);
+	check("attribute-name-lookup", [] { attributes(oneRecord(attributeRecord(400)), true); }, false, nullptr);
+	// an index key two bytes before the end: the comparator reads its file number
+	check("attribute-key-at-end", [] { attributes(oneRecord(Bytes(2), 508, true), false); }, false, nullptr);
+	check("attribute-index-name", [] {
+		Bytes record = attributeRecord(400);
+		put32(&record[16], 2); // the child
+		attributes(oneRecord(record, 14, true), true);
+	}, false, "Attribute name longer than its key");
+
+	check("extent-sound", [] { extents(oneRecord(extentRecord())); }, true, nullptr);
+	check("extent-record-cut", [] { extents(oneRecord(extentRecord(), 490)); }, false, nullptr);
 
 	if (wanted("far-node"))
 	{

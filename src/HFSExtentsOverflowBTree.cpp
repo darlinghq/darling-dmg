@@ -41,7 +41,7 @@ void HFSExtentsOverflowBTree::findExtentsForFile(HFSCatalogNodeID cnid, bool res
 				first = false;
 			}
 
-			extents = leaf.getRecordData<HFSPlusExtentDescriptor>(i);
+			extents = leaf.getRecordData<HFSPlusExtentDescriptor>(i, 8 * sizeof(HFSPlusExtentDescriptor));
 
 			// up to 8 extent descriptors per record
 			for (int x = 0; x < 8; x++)

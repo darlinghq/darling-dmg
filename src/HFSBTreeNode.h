@@ -93,21 +93,28 @@ public:
 		checkInNode((recordIndex + 1) * sizeof(uint16_t)); // the table grows down from the end
 		
 		uint16_t recordOffset = be(*(m_firstRecordOffset - recordIndex));
-		checkInNode(recordOffset + sizeof(uint16_t));
+		// The fixed fields of every HFS+ key lie in its first 14 bytes
+		checkInNode(recordOffset + 14);
+		
+		uint16_t keyLength;
+		// A record of a damaged tree can start at an odd offset
+		memcpy(&keyLength, descPtr() + recordOffset, sizeof(keyLength));
+		checkInNode(recordOffset + sizeof(uint16_t) + be(keyLength));
 		
 		return reinterpret_cast<KeyType*>(descPtr() + recordOffset);
 	}
 	
-	template<typename DataType> DataType* getRecordData(uint16_t recordIndex) const
+	// size: the bytes of the data which the caller reads
+	template<typename DataType> DataType* getRecordData(uint16_t recordIndex, size_t size = 0) const
 	{
 		char* keyPtr = getRecordKey<char>(recordIndex);
 		uint16_t keyLength;
 
-		// A record of a damaged tree can start at an odd offset
 		memcpy(&keyLength, keyPtr, sizeof(keyLength));
-		checkInNode(keyPtr - descPtr() + sizeof(uint16_t) + be(keyLength));
 		
-		return reinterpret_cast<DataType*>(keyPtr + be(keyLength) + sizeof(uint16_t));
+		char* data = keyPtr + be(keyLength) + sizeof(uint16_t);
+		checkInNode(data - descPtr() + size);
+		return reinterpret_cast<DataType*>(data);
 	}
 	
 	// The data of an index record. HFS+ aligns it to two bytes only.
@@ -115,9 +122,7 @@ public:
 	{
 		uint32_t child;
 
-		const char* data = getRecordData<char>(recordIndex);
-		checkInNode(data - descPtr() + sizeof(child));
-		memcpy(&child, data, sizeof(child));
+		memcpy(&child, getRecordData<char>(recordIndex, sizeof(child)), sizeof(child));
 		return be(child);
 	}
 

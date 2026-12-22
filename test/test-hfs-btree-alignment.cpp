@@ -26,6 +26,7 @@ std::vector<uint8_t> makeTree(uint16_t keyLength)
 
 	tree[8] = uint8_t(NodeKind::kBTHeaderNode);
 	BTHeaderRec header{};
+	put16(reinterpret_cast<uint8_t*>(&header) + offsetof(BTHeaderRec, treeDepth), 2);
 	put16(reinterpret_cast<uint8_t*>(&header) + offsetof(BTHeaderRec, nodeSize), NodeSize);
 	put32(reinterpret_cast<uint8_t*>(&header) + offsetof(BTHeaderRec, rootNode), 1);
 	memcpy(&tree[sizeof(BTNodeDescriptor)], &header, sizeof(header));
