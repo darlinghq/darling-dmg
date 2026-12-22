@@ -296,24 +296,31 @@ int main(int argc, char** argv)
 	{
 		Tree tree;
 		tree.child = 1; // the root
-		expect("index-cycle", tree, false);
+		check("index-cycle", [&] { walk(tree, "index-cycle"); }, false, "BTree deeper than its header says");
 	}
 
 	// A folder record which ends where the offsets begin: shorter than a file record
 	check("catalog-folder-at-end", [] { catalog(oneRecord(catalogRecord(1), 508 - 98)); }, true, nullptr);
-	check("catalog-name", [] { catalog(oneRecord(catalogRecord(1, 400))); }, false, nullptr);
-	check("catalog-record-type", [] { catalog(oneRecord(catalogRecord(1, 1, 16), 494)); }, false, nullptr);
-	check("catalog-folder-cut", [] { catalog(oneRecord(catalogRecord(1), 440)); }, false, nullptr);
-	check("catalog-file-cut", [] { catalog(oneRecord(catalogRecord(2), 300)); }, false, nullptr);
+	check("catalog-name", [] { catalog(oneRecord(catalogRecord(1, 400))); }, false, "Catalog name longer than its key");
+	check("catalog-record-type", [] { catalog(oneRecord(catalogRecord(1, 1, 16), 494)); }, false, "BTree record outside its node");
+	check("catalog-folder-cut", [] { catalog(oneRecord(catalogRecord(1), 440)); }, false, "BTree record outside its node");
+	check("catalog-file-cut", [] { catalog(oneRecord(catalogRecord(2), 300)); }, false, "BTree record outside its node");
 
 	check("attribute-sound", [] {
 		attributes(oneRecord(attributeRecord()), false);
 		attributes(oneRecord(attributeRecord()), true);
 	}, true, nullptr);
-	check("attribute-name", [] { attributes(oneRecord(attributeRecord(400)), false); }, false, nullptr);
-	check("attribute-name-lookup", [] { attributes(oneRecord(attributeRecord(400)), true); }, false, nullptr);
+	check("attribute-name", [] { attributes(oneRecord(attributeRecord(400)), false); }, false, "Attribute name longer than its key");
+	check("attribute-name-lookup", [] { attributes(oneRecord(attributeRecord(400)), true); }, false, "Attribute name longer than its key");
+	// the name lies within the key, but the key does not lie within the node
+	check("attribute-key-length", [] {
+		Bytes record = attributeRecord(400);
+		put16(&record[0], 0xfff0);
+		attributes(oneRecord(record), true);
+	}, false, "BTree record outside its node");
 	// an index key two bytes before the end: the comparator reads its file number
-	check("attribute-key-at-end", [] { attributes(oneRecord(Bytes(2), 508, true), false); }, false, nullptr);
+	check("attribute-key-at-end", [] { attributes(oneRecord(Bytes(2), 508, true), false); }, false,
+			"BTree record outside its node");
 	check("attribute-index-name", [] {
 		Bytes record = attributeRecord(400);
 		put32(&record[16], 2); // the child
@@ -321,7 +328,7 @@ int main(int argc, char** argv)
 	}, false, "Attribute name longer than its key");
 
 	check("extent-sound", [] { extents(oneRecord(extentRecord())); }, true, nullptr);
-	check("extent-record-cut", [] { extents(oneRecord(extentRecord(), 490)); }, false, nullptr);
+	check("extent-record-cut", [] { extents(oneRecord(extentRecord(), 490)); }, false, "BTree record outside its node");
 
 	if (wanted("far-node"))
 	{
