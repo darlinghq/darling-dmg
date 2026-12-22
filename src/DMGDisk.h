@@ -17,6 +17,9 @@ public:
 	virtual std::shared_ptr<Reader> readerForPartition(int index) override;
 
 	static bool isDMG(std::shared_ptr<Reader> reader);
+	// The data of block table -1 if it starts the disk, else null. It is not listed among the partitions, but an
+	// image without a partition map, such as one converted from an ISO 9660 image, keeps its volume there.
+	std::shared_ptr<Reader> readerForDiskStart();
 
 	// The data of the resource of the given type and ID in the image's resource fork (UDIF plist "resource-fork"
 	// dictionary); false if the image has no such resource.

@@ -1,6 +1,7 @@
 #include "DiskImage.h"
 #include "ClassicHFSVolume.h"
 #include "HFSHighLevelVolume.h"
+#include "ISO9660Volume.h"
 #ifdef DARLING_DMG_APFS
 #include "APFSReadOnlyVolume.h"
 #endif
@@ -118,6 +119,12 @@ static std::shared_ptr<Reader> openDiskCopy42(const std::shared_ptr<Reader>& fil
 	return disk;
 }
 
+static bool openIfISO9660(const std::shared_ptr<Reader>& reader, DiskImage& image)
+{
+	image.volume = openISO9660Volume(reader);
+	return bool(image.volume);
+}
+
 int DiskImage::duplicateDescriptor(int minimum) const
 {
 	// openDiskImage constructs file from a FileReader before opening the volume.
@@ -138,7 +145,7 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 	else
 	{
 		image.volume = openIfHFS(image.file);
-		if (image.volume || openIfAPFS(image.file, image))
+		if (image.volume || openIfAPFS(image.file, image) || openIfISO9660(image.file, image))
 			return;
 		// Tried last, so that no file which opens without this changes.
 		if (auto disk = openDiskCopy42(image.file))
@@ -178,6 +185,33 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 	{
 		if ((parts[i].type.empty() || parts[i].type == "Apple_APFS") &&
 				openIfAPFS(partitionReader(image, i), image))
+			return;
+	}
+
+	// ISO 9660 comes last, so a hybrid disc opens its HFS volume. Its ISO part starts where the disk does:
+	// the file itself, or the first block table of a UDIF container.
+	std::shared_ptr<Reader> diskStart = image.file;
+	if (auto dmg = dynamic_cast<DMGDisk*>(image.partitions.get()))
+		diskStart = dmg->readerForDiskStart();
+	if (diskStart && openIfISO9660(diskStart, image))
+		return;
+	// The volume's own signature decides, whatever the partition is called.
+	for (size_t i = 0; i < parts.size(); ++i)
+	{
+		std::shared_ptr<Reader> partition;
+		try
+		{
+			// A partition which cannot be read up to its first volume descriptor holds nothing to open. Errors
+			// of a volume which is there are reported.
+			char descriptor[2048];
+			partition = partitionReader(image, i);
+			partition->read(descriptor, sizeof(descriptor), 16 * sizeof(descriptor));
+		}
+		catch (const std::runtime_error&)
+		{
+			continue;
+		}
+		if (openIfISO9660(partition, image))
 			return;
 	}
 
