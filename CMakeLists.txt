@@ -166,6 +166,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(CachedReaderTest dmg)
 	add_test(NAME CachedReaderTest COMMAND CachedReaderTest)
 
+	add_executable(HFSAttributeNameTest test/test-hfs-attribute-name.cpp)
+	target_include_directories(HFSAttributeNameTest PRIVATE src)
+	target_link_libraries(HFSAttributeNameTest dmg)
+	add_test(NAME HFSAttributeNameTest COMMAND HFSAttributeNameTest)
+
 	if (APFS_FUSE_SOURCE_DIR)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
 		target_include_directories(ReadPathTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")

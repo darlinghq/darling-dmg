@@ -71,8 +71,11 @@ bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrNa
 	memset(&key, 0, sizeof(key));
 	key.fileID = htobe32(cnid);
 	
-	key.attrNameLength = StringToUnichar(attrName, key.attrName, sizeof(key.attrName));
-	key.attrNameLength = htobe16(key.attrNameLength);
+	const size_t maxLength = sizeof(key.attrName) / sizeof(key.attrName[0]);
+	const size_t length = StringToUnichar(attrName, key.attrName, maxLength);
+	if (length > maxLength)
+		return false; // no attribute has a name which its key cannot hold
+	key.attrNameLength = htobe16(length);
 	
 	leafNodePtr = findLeafNode((Key*) &key, cnidAttrComparator);
 	if (!leafNodePtr)

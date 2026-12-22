@@ -46,13 +46,14 @@ bool EqualCase(const HFSString& str1, const std::string& str2)
 	return ustr == ustr2;
 }
 
-uint16_t StringToUnichar(const std::string& in, unichar* out, size_t maxLength)
+size_t StringToUnichar(const std::string& in, unichar* out, size_t maxLength)
 {
 	UErrorCode error = U_ZERO_ERROR;
 	UnicodeString str = UnicodeString::fromUTF8(in);
+	// extract() returns the length which was needed, also when it did not fit
 	auto bytes = str.extract((char*) out, maxLength*sizeof(unichar), g_utf16be, error);
 	
-	assert(U_SUCCESS(error));
+	assert(U_SUCCESS(error) || error == U_BUFFER_OVERFLOW_ERROR);
 	
 	return bytes / sizeof(unichar);
 }
