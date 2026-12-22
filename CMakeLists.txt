@@ -113,6 +113,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(HFSBTreeAlignmentTest dmg)
 	add_test(NAME HFSBTreeAlignmentTest COMMAND HFSBTreeAlignmentTest)
 
+	add_executable(HFSBTreeBoundsTest test/test-hfs-btree-bounds.cpp)
+	target_include_directories(HFSBTreeBoundsTest PRIVATE src)
+	target_link_libraries(HFSBTreeBoundsTest dmg)
+	add_test(NAME HFSBTreeBoundsTest COMMAND HFSBTreeBoundsTest)
+
 	add_executable(ClassicHFSBTreeTest test/test-classic-hfs-btree.cpp)
 	target_include_directories(ClassicHFSBTreeTest PRIVATE src)
 	target_link_libraries(ClassicHFSBTreeTest dmg)

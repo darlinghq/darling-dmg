@@ -8,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include "Reader.h"
+#include "exceptions.h"
 
 class HFSBTreeNode
 {
@@ -27,7 +28,7 @@ public:
 		#endif
 		m_descriptorData.resize(nodeSize);
 		
-		int32_t read = treeReader->read(&m_descriptorData[0], nodeSize, nodeSize*nodeIndex);
+		int32_t read = treeReader->read(&m_descriptorData[0], nodeSize, uint64_t(nodeSize)*nodeIndex);
 		if (read < nodeSize)
 			throw std::runtime_error("Short read of BTree node. "+std::to_string(read)+" bytes read instead of "+std::to_string(nodeSize));
 
@@ -86,7 +87,13 @@ public:
 	
 	template<typename KeyType> KeyType* getRecordKey(uint16_t recordIndex) const
 	{
+		// The record count and the offsets come from the image
+		if (recordIndex >= recordCount())
+			throw io_error("No such record in the BTree node");
+		checkInNode(sizeof(BTNodeDescriptor) + (recordIndex + 1) * sizeof(uint16_t));
+		
 		uint16_t recordOffset = be(*(m_firstRecordOffset - recordIndex));
+		checkInNode(recordOffset + sizeof(uint16_t));
 		
 		return reinterpret_cast<KeyType*>(descPtr() + recordOffset);
 	}
@@ -98,6 +105,7 @@ public:
 
 		// A record of a damaged tree can start at an odd offset
 		memcpy(&keyLength, keyPtr, sizeof(keyLength));
+		checkInNode(keyPtr - descPtr() + sizeof(uint16_t) + be(keyLength));
 		
 		return reinterpret_cast<DataType*>(keyPtr + be(keyLength) + sizeof(uint16_t));
 	}
@@ -107,7 +115,9 @@ public:
 	{
 		uint32_t child;
 
-		memcpy(&child, getRecordData<char>(recordIndex), sizeof(child));
+		const char* data = getRecordData<char>(recordIndex);
+		checkInNode(data - descPtr() + sizeof(child));
+		memcpy(&child, data, sizeof(child));
 		return be(child);
 	}
 
@@ -198,6 +208,12 @@ private:
 	char* descPtr() const
 	{
 		return reinterpret_cast<char*>(m_descriptor);
+	}
+	// end: offset in the node of the first byte which is not to be read
+	void checkInNode(size_t end) const
+	{
+		if (end > m_descriptorData.size())
+			throw io_error("BTree record outside its node");
 	}
 	// Initialised convenience pointer from m_descriptorData
 	void initConveniencePointerFromBuffer()

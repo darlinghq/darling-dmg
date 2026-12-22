@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cstring>
 #include <set>
+#include <string>
 #include <algorithm>
 #include "HFSBTreeNode.h"
 #include "CacheZone.h"
@@ -28,6 +29,11 @@ HFSBTree::HFSBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, const char* c
 	
 	if (m_reader->read(&m_header, sizeof(m_header), sizeof(desc0)) != sizeof(m_header))
 		throw io_error("Failed to read BTHeaderRec");
+	
+	// TN1150: a power of two from 512 to 32768. Every node is read with this size.
+	const uint16_t nodeSize = be(m_header.nodeSize);
+	if (nodeSize < 512 || nodeSize > 32768 || (nodeSize & (nodeSize - 1)))
+		throw io_error("Invalid BTree node size: " + std::to_string(nodeSize));
 	
 	//std::cout << "leaf records: " << be(m_header.leafRecords) << std::endl;
 	//std::cout << "node size: " << be(m_header.nodeSize) << std::endl;
