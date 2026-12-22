@@ -3,6 +3,7 @@
 // ISO 9660 images, built here as laid out in ECMA-119, the Joliet Specification, SUSP and RRIP.
 
 #include "DiskImage.h"
+#include "ISO9660Volume.h"
 #include "apm.h"
 #include "be.h"
 #include "dmg.h"
@@ -182,6 +183,7 @@ string susp(const string& signature, const string& body)
 	return signature + char(body.size() + 4) + char(1) + body;
 }
 const string announce = susp("SP", "\xbe\xef" + string(1, 0));
+const string px = susp("PX", both32(040700));
 string nm(const string& name, int flags = 0) { return susp("NM", char(flags) + name); }
 string ce(uint32_t offset, uint32_t size) { return susp("CE", both32(Continuation) + both32(offset) + both32(size)); }
 string component(const string& name, int flags = 0) { return string(1, flags) + char(name.size()) + name; }
@@ -209,7 +211,7 @@ void testNames()
 			record("C;1", Data, 0, 0, nm("link") + target),
 			record("D;1", Data, 0, 0, nm("absolute") + susp("SL", string(1, 0) + component("", 8) + component("x"))),
 			record("E", Data, 0, 0, nm("moved") + susp("CL", both32(Deep))),
-			record("RR", Sub, Sector, 2, nm("rr_moved"))}, announce + susp("PX", both32(040700)));
+			record("RR", Sub, Sector, 2, nm("rr_moved"))}, announce + px);
 	put(image, Continuation * Sector + 100, nm("continued"));
 	directory(image, Deep, {record("F;1", Data, 6)});
 	directory(image, Sub, {record("G", Deep, Sector, 2, susp("RE", ""))});
@@ -224,6 +226,95 @@ void testNames()
 	CHECK(volume.stat("/link").st_size == 11 && rock.read("/absolute") == "/x");
 	CHECK(S_ISDIR(volume.stat("/moved").st_mode) && rock.read("/moved/F") == "Hello\n");
 	CHECK(volume.listDirectory("/rr_moved").empty());
+
+	// SUSP without Rock Ridge leaves the Joliet names in use, and SP may follow the 14 bytes of CD-ROM XA.
+	Bytes plainSUSP = makeISO({hello}, announce);
+	addJoliet(plainSUSP);
+	CHECK(Opened(plainSUSP).read("/Long joliet name.txt") == "Hello\n");
+	Bytes xa = makeISO({record("y", Data, 6, 0, nm("after XA"))}, string(14, 'X') + announce + px);
+	CHECK(Opened(xa).read("/after XA") == "Hello\n");
+
+	// Unpaired surrogates, which no UTF-8 name can hold, become U+FFFD.
+	Bytes surrogate = makeISO({hello});
+	addJoliet(surrogate);
+	directory(surrogate, JolietRoot, {record(string("\xd8\0\0a\xdc\0", 6), Data, 6)});
+	CHECK(Opened(surrogate).read("/\xef\xbf\xbd" "a\xef\xbf\xbd") == "Hello\n");
+}
+
+// A disc whose data lies past 4 GiB, without holding it: every byte there is the low byte of its sector number.
+class LargeDisc final : public Reader
+{
+public:
+	explicit LargeDisc(Bytes head) : m_head(std::move(head)) {}
+	uint64_t length() override { return uint64_t(12) << 30; }
+	int32_t read(void* buf, int32_t count, uint64_t offset) override
+	{
+		++reads;
+		for (int32_t i = 0; i < count; ++i)
+			static_cast<uint8_t*>(buf)[i] = offset + i < m_head.size() ? m_head[offset + i] : (offset + i) / Sector;
+		return count;
+	}
+	unsigned reads = 0;
+
+private:
+	Bytes m_head;
+};
+
+void testLargeAndCached()
+{
+	const uint32_t far = (uint64_t(5) << 30) / Sector, size = 3u << 30;
+	const auto disc = std::make_shared<LargeDisc>(makeISO({record("x", far + 1, 6),
+			record("y", far, size, 0x80), record("y", far + 7, size), record("z", Data, 0)}));
+	const auto volume = openISO9660Volume(disc);
+	uint8_t byte = 0;
+	CHECK(volume->openFile("/x")->read(&byte, 1, 0) == 1 && byte == uint8_t(far + 1));
+	CHECK(volume->stat("/y").st_size == off_t(size) * 2);
+	// 4.5 GiB into the file, in its second section.
+	CHECK(volume->openFile("/y")->read(&byte, 1, uint64_t(size) + (uint64_t(3) << 29)) == 1 && byte == uint8_t(far + 7 + (3 << 18)));
+	const unsigned reads = disc->reads;
+	CHECK(volume->stat("/x").st_size == 6 && volume->listDirectory("/").size() == 3 && disc->reads == reads);
+
+	// An empty file may record a location outside the image.
+	CHECK(Opened(makeISO({record("e", 1000000, 0)})).read("/e").empty());
+}
+
+// Entries which share one long link target in a continuation area take far more memory than the directory.
+void testSharedTargets()
+{
+	constexpr uint32_t first = Sectors, sectors = 700;
+	Bytes image = makeISO({record("big", first, sectors * Sector, 2)}, announce + px);
+	image.resize((first + sectors) * Sector);
+	string links;
+	for (int i = 0; i < 8; ++i)
+		links += susp("SL", string(1, 0) + component(string(240, 'a')));
+	put(image, Continuation * Sector, links);
+	for (uint32_t sector = 0; sector < sectors; ++sector)
+	{
+		string records;
+		for (int i = 0; i < 30; ++i)
+			records += record(std::to_string(10000 + sector * 30 + i), Data, 0, 0, ce(0, links.size()));
+		put(image, (first + sector) * Sector, records);
+	}
+	expect<io_error>([&] { Opened(image).volume().listDirectory("/big"); }, "shared targets");
+}
+
+// A disc image in a partition of an Apple partition map, so not at the start of the file.
+Bytes partitioned(const Bytes& disc)
+{
+	Bytes image(64 * 512);
+	Block0 block{};
+	block.sbSig = htobe16(BLOCK0_SIGNATURE);
+	block.sbBlkSize = htobe16(512);
+	memcpy(image.data(), &block, sizeof(block));
+	DPME entry{};
+	entry.dpme_signature = htobe16(DPME_SIGNATURE);
+	entry.dpme_map_entries = htobe32(1);
+	entry.dpme_pblock_start = htobe32(64);
+	entry.dpme_pblocks = entry.dpme_lblocks = htobe32(disc.size() / 512);
+	strcpy(entry.dpme_type, "Some_Type");
+	memcpy(&image[512], &entry, sizeof(entry));
+	image.insert(image.end(), disc.begin(), disc.end());
+	return image;
 }
 
 // The classic HFS fixture as an Apple partition map's second entry, after the ISO data.
@@ -295,7 +386,7 @@ Bytes udif(const Bytes& disc)
 	memcpy(blkx.data(), &table, sizeof(table));
 	memcpy(blkx.data() + sizeof(table), runs, sizeof(runs));
 	const string xml = "<plist version=\"1.0\"><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>"
-			"<key>ID</key><string>0</string><key>Name</key><string>disc (Apple_ISO : 0)</string><key>Data</key><data>" +
+			"<key>ID</key><string>0</string><key>Name</key><string>disc (Some_Type : 0)</string><key>Data</key><data>" +
 			base64(blkx) + "</data></dict></array></dict></dict></plist>";
 	UDIFResourceFile trailer{};
 	trailer.fUDIFSignature = htobe32(UDIF_SIGNATURE);
@@ -312,6 +403,8 @@ void testContainers(const Bytes& hfs)
 	CHECK(Opened(hybrid(hfs)).volume().volumeName() == "ClassicFixture");
 	Opened mapped(hybrid({}));
 	CHECK(mapped.volume().volumeName() == "TESTDISC" && mapped.read("/HELLO.TXT") == "Hello\n");
+	Opened inside(partitioned(plainISO()));
+	CHECK(inside.volume().volumeName() == "TESTDISC" && inside.read("/HELLO.TXT") == "Hello\n");
 	Opened compressed(udif(plainISO()));
 	CHECK(compressed.volume().volumeName() == "TESTDISC" && compressed.read("/HELLO.TXT") == "Hello\n");
 }
@@ -334,7 +427,7 @@ void testHostile()
 		Opened(makeISO({record("x", 1000000, 6)})).volume().openFile("/x");
 	}, "file beyond the image");
 	bad(makeISO({record("x", 1000000, Sector, 2)}), "directory beyond the image", "/x/y");
-	Bytes huge = makeISO({record("x", Data, 16 * 1024 * 1024 + Sector, 2)});
+	Bytes huge = makeISO({record("x", Sectors - 1, 16 * 1024 * 1024 + Sector, 2)});
 	huge.resize(17 * 1024 * 1024);
 	bad(huge, "huge directory", "/x/y");
 	string r = hello;
@@ -347,13 +440,19 @@ void testHostile()
 	put(crossing, 16 * Sector + 156 + 10, both32(100));
 	put(crossing, Root * Sector + 68, hello);
 	bad(crossing, "record past the directory");
-	r = hello;
+	r = record("x", Data, 6);
 	r[26] = 1;
 	bad<function_not_implemented_error>(makeISO({r}), "interleaved");
+	bad<function_not_implemented_error>(makeISO({record("x", Data, 6, 0, susp("ZF", "pz"))}, announce + px), "zisofs");
 	bad(makeISO({record("x", Data, 6, 0x80)}), "unfinished multi-extent");
 	bad(makeISO({record("x", Data, 6, 0x80), record("y", Data, 6)}), "mixed multi-extent");
 	bad<function_not_implemented_error>(makeISO({record("x", Sub, Sector, 0x82), record("x", Sub, Sector, 2)}),
-			"multi-extent directory");
+			"multi-extent directory", "/x/y");
+	// Neither stops the rest of the directory from being read.
+	r = record("x", Data, 6);
+	r[26] = 1;
+	Opened others(makeISO({r, record("y", Sub, Sector, 0x82), record("y", Sub, Sector, 2), hello}));
+	CHECK(others.volume().listDirectory("/").size() == 3 && others.read("/HELLO.TXT") == "Hello\n");
 	Bytes loop = makeISO({record("x", Sub, Sector, 2)});
 	directory(loop, Sub, {record("y", Root, Sector, 2)});
 	bad(loop, "directory loop", "/x/y/x");
@@ -369,7 +468,7 @@ void testHostile()
 	Bytes blank(40 * Sector);
 	bad<function_not_implemented_error>(blank, "no descriptors");
 
-	const auto rock = [](const string& use) { return makeISO({record("x", Data, 6, 0, use)}, announce); };
+	const auto rock = [](const string& use) { return makeISO({record("x", Data, 6, 0, use)}, announce + px); };
 	bad(rock(nm("a/b")), "slash in a name");
 	bad(rock(nm("..")), "dot dot name");
 	bad(rock(string("NM\2\1", 4)), "short system use entry");
@@ -397,7 +496,7 @@ void testHostile()
 	r = record("x", Data - 1, 6);
 	r[1] = 1;
 	CHECK(Opened(makeISO({r})).read("/x") == "Hello\n");
-	Opened skipping(makeISO({record("y", Data, 6, 0, "??" + nm("skipped"))}, susp("SP", "\xbe\xef\2")));
+	Opened skipping(makeISO({record("y", Data, 6, 0, "??" + nm("skipped"))}, susp("SP", "\xbe\xef\2") + px));
 	CHECK(skipping.read("/skipped") == "Hello\n");
 
 	// Seven long name entries in one area pass the limit for a name.
@@ -439,7 +538,9 @@ int main(int argc, char** argv)
 		testPlain();
 		testNames();
 		testContainers(hfs);
+		testLargeAndCached();
 		testHostile();
+		testSharedTargets();
 	}
 	catch (const std::exception& error)
 	{

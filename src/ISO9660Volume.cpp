@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <set>
 #include <utility>
 #include <unicode/unistr.h>
@@ -20,6 +21,8 @@ constexpr uint32_t SectorSize = 2048;
 constexpr uint64_t FirstDescriptor = 16 * SectorSize;
 constexpr unsigned MaxDescriptors = 64;
 constexpr uint32_t MaxDirectorySize = 16 * 1024 * 1024;
+// What the parsed entries of one directory may occupy; also the size of the cache of parsed directories.
+constexpr size_t MaxDirectoryMemory = 32 * 1024 * 1024;
 constexpr size_t RecordHeaderSize = 33;
 constexpr unsigned MaxContinuations = 32;
 constexpr size_t MaxName = 1023, MaxLinkTarget = 4095;
@@ -44,7 +47,8 @@ struct Extent
 void checkExtent(Reader& reader, const Extent& extent)
 {
 	const uint64_t length = reader.length();
-	if (extent.offset > length || extent.size > length - extent.offset)
+	// An empty file may record any location.
+	if (extent.size && (extent.offset > length || extent.size > length - extent.offset))
 		throw io_error("ISO 9660 extent past the end of the image");
 }
 
@@ -97,6 +101,7 @@ struct Node
 	time_t time = 0;
 	std::vector<Extent> extents;
 	std::string target; // of a symbolic link
+	const char* unsupported = nullptr; // why the data cannot be read
 
 	bool directory() const { return S_ISDIR(mode); }
 	uint64_t size() const
@@ -125,10 +130,9 @@ time_t recordingTime(const uint8_t* p)
 
 Node readRecord(const uint8_t* record, uint64_t position)
 {
-	if (record[26] || record[27])
-		throw function_not_implemented_error("Interleaved ISO 9660 files are not supported");
-
 	Node node;
+	if (record[26] || record[27])
+		node.unsupported = "Interleaved ISO 9660 files are not supported";
 	const bool directory = record[25] & Directory;
 	// An extended attribute record, if any, precedes the data.
 	const Extent extent = {(uint64_t(le32(record + 2)) + record[1]) * SectorSize, le32(record + 10)};
@@ -171,7 +175,7 @@ struct RockRidge
 {
 	std::string name, target;
 	mode_t permissions = 0;
-	bool hasPermissions = false, symlink = false, relocated = false;
+	bool hasPermissions = false, symlink = false, relocated = false, compressed = false;
 	uint32_t childBlock = 0; // where a relocated directory really is
 };
 
@@ -233,6 +237,8 @@ RockRidge readSystemUse(Reader& reader, std::vector<uint8_t> area)
 			}
 			else if (signature == "CL" && length >= 12)
 				entry.childBlock = le32(p + 4);
+			else if (signature == "ZF")
+				entry.compressed = true;
 			else if (signature == "RE")
 				entry.relocated = true;
 			if (entry.name.size() > MaxName)
@@ -255,10 +261,9 @@ public:
 		  m_totalBytes(uint64_t(le32(primary + 80)) * SectorSize)
 	{
 		setRoot(primary);
-		// Rock Ridge is in the primary tree, announced by an "SP" entry in the root's own record. It says more
-		// than Joliet, so Joliet is used only without it.
-		findSystemUse();
-		if (!m_systemUse && joliet)
+		// Rock Ridge is in the primary tree. It says more than Joliet, so Joliet is used only without it.
+		findRockRidge();
+		if (!m_rockRidge && joliet)
 		{
 			m_joliet = true;
 			setRoot(joliet);
@@ -282,7 +287,7 @@ public:
 		if (!node.directory())
 			throw not_a_directory_error(path);
 		std::map<std::string, struct stat> output;
-		for (const auto& child : readDirectory(node))
+		for (const auto& child : *directoryAt(node))
 			output.emplace(child.first, nodeStat(child.second));
 		return output;
 	}
@@ -294,6 +299,8 @@ public:
 			throw is_a_directory_error(path);
 		if (S_ISLNK(node.mode))
 			return std::make_shared<MemoryReader>(reinterpret_cast<const uint8_t*>(node.target.data()), node.target.size());
+		if (node.unsupported)
+			throw function_not_implemented_error(node.unsupported);
 		return std::make_shared<ExtentReader>(m_reader, node.extents);
 	}
 
@@ -321,21 +328,28 @@ private:
 		checkDirectory(m_root);
 	}
 
-	void findSystemUse()
+	// SUSP is announced by an "SP" entry in the root's "." record; Rock Ridge also records "PX" there.
+	void findRockRidge()
 	{
 		uint8_t sector[SectorSize];
 		const size_t available = std::min<uint64_t>(SectorSize, m_root.size());
 		readExact(*m_reader, sector, available, m_root.extents.front().offset);
-		// The "." record: a one byte identifier, then "SP", length 7, version, BE EF, bytes to skip elsewhere.
-		constexpr size_t at = RecordHeaderSize + 1;
-		if (available < at + 7 || sector[0] < at + 7 || sector[0] > available ||
-				memcmp(sector + at, "SP\x07\x01\xbe\xef", 6) != 0)
+		if (available == 0 || sector[0] > available)
 			return;
-		m_systemUse = true;
-		m_skip = sector[at + 6];
-		const RockRidge root = readSystemUse(*m_reader, {sector + at, sector + sector[0]});
-		if (root.hasPermissions)
+		// The entry is at the start of the system use field, or after the 14 bytes of CD-ROM XA.
+		for (const size_t at : {RecordHeaderSize + 1, RecordHeaderSize + 15})
+		{
+			// "SP", length 7, version 1, BE EF, then how many bytes other records put before their entries.
+			if (sector[0] < at + 7 || memcmp(sector + at, "SP\x07\x01\xbe\xef", 6) != 0)
+				continue;
+			const RockRidge root = readSystemUse(*m_reader, {sector + at, sector + sector[0]});
+			if (!root.hasPermissions)
+				return;
+			m_rockRidge = true;
+			m_skip = sector[at + 6];
 			m_root.mode = S_IFDIR | root.permissions;
+			return;
+		}
 	}
 
 	static struct stat nodeStat(const Node& node)
@@ -353,16 +367,39 @@ private:
 
 	void checkDirectory(const Node& node) const
 	{
+		if (node.unsupported)
+			throw function_not_implemented_error(node.unsupported);
 		if (node.size() > MaxDirectorySize)
 			throw io_error("ISO 9660 directory too large");
 		checkExtent(*m_reader, node.extents.front());
 	}
 
-	std::map<std::string, Node> readDirectory(const Node& directory) const
+	using Entries = std::map<std::string, Node>;
+
+	// Every lookup walks the path, so parsed directories are kept.
+	std::shared_ptr<const Entries> directoryAt(const Node& directory) const
 	{
 		checkDirectory(directory);
 		const Extent extent = directory.extents.front();
-		std::map<std::string, Node> children;
+		const std::lock_guard<std::mutex> lock(m_mutex);
+		const auto found = m_cache.find({extent.offset, extent.size});
+		if (found != m_cache.end())
+			return found->second;
+		size_t memory = 0;
+		const auto entries = std::make_shared<const Entries>(readDirectory(extent, memory));
+		if (m_cached + memory > MaxDirectoryMemory)
+		{
+			m_cache.clear();
+			m_cached = 0;
+		}
+		m_cache.emplace(std::make_pair(extent.offset, extent.size), entries);
+		m_cached += memory;
+		return entries;
+	}
+
+	Entries readDirectory(const Extent& extent, size_t& memory) const
+	{
+		Entries children;
 		// The sections of a multi-extent file are consecutive records with the same identifier.
 		std::string section;
 		Node file;
@@ -390,16 +427,18 @@ private:
 				Node node = readRecord(record, extent.offset + start + at);
 				if (!section.empty())
 				{
-					if (raw != section || node.directory())
+					if (raw != section || node.directory() != file.directory())
 						throw io_error("Incomplete multi-extent ISO 9660 file");
 					file.extents.push_back(node.extents.front());
+					if (node.unsupported)
+						file.unsupported = node.unsupported;
 				}
 				else
 					file = node;
 				if (record[25] & MultiExtent)
 				{
-					if (node.directory())
-						throw function_not_implemented_error("Multi-extent directories are not supported");
+					if (file.directory())
+						file.unsupported = "Multi-extent ISO 9660 directories are not supported";
 					section = raw;
 					continue;
 				}
@@ -411,11 +450,15 @@ private:
 				name.erase(std::min(name.find(';'), name.size()));
 				if (!m_joliet && !name.empty() && name.back() == '.')
 					name.pop_back();
-				if (m_systemUse && !applyRockRidge(record, name, file))
+				if (m_rockRidge && !applyRockRidge(record, name, file))
 					continue;
 				if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
 						name.find('\0') != std::string::npos)
 					throw io_error("Invalid ISO 9660 file name");
+				// Many records can share one continuation area, so the entries take more than the directory.
+				memory += sizeof(Node) + name.size() + file.target.size() + file.extents.size() * sizeof(Extent);
+				if (memory > MaxDirectoryMemory)
+					throw io_error("ISO 9660 directory too large");
 				// Versions of a file are recorded highest first, so the first one stays.
 				children.emplace(name, std::move(file));
 			}
@@ -455,6 +498,8 @@ private:
 			node.target = std::move(entry.target);
 			node.extents.clear();
 		}
+		if (entry.compressed)
+			node.unsupported = "zisofs compressed files are not supported";
 		if (entry.hasPermissions)
 			node.mode = (node.mode & S_IFMT) | entry.permissions;
 		return true;
@@ -471,11 +516,11 @@ private:
 			if (!current.directory())
 				throw not_a_directory_error(path);
 			const size_t end = path.find('/', start);
-			auto children = readDirectory(current);
-			const auto found = children.find(path.substr(start, end - start));
-			if (found == children.end())
+			const auto children = directoryAt(current);
+			const auto found = children->find(path.substr(start, end - start));
+			if (found == children->end())
 				throw file_not_found_error(path);
-			current = std::move(found->second);
+			current = found->second;
 			if (current.directory() && !ancestors.insert(current.inode).second)
 				throw io_error("ISO 9660 directory loop");
 			start = end == std::string::npos ? end : path.find_first_not_of('/', end);
@@ -489,8 +534,11 @@ private:
 	std::string m_name;
 	uint64_t m_totalBytes;
 	Node m_root;
-	bool m_joliet = false, m_systemUse = false;
+	bool m_joliet = false, m_rockRidge = false;
 	size_t m_skip = 0;
+	mutable std::mutex m_mutex;
+	mutable std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<const Entries>> m_cache;
+	mutable size_t m_cached = 0;
 };
 }
 

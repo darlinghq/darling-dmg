@@ -12,6 +12,7 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 * Raw classic HFS volumes and classic HFS partitions in disks with an Apple Partition Map.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
 * Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
+* ISO 9660 file systems with Joliet or Rock Ridge names, on their own, in UDIF images or in partitioned disks. A disc which also has an HFS volume opens that one.
 
 The classic HFS reader interprets names as MacRoman and timestamps as UTC wall time.
 
