@@ -518,9 +518,10 @@ void testHostile()
 	r[32] = 120;
 	bad(makeISO({r}), "name past the record");
 	Bytes crossing = makeISO({});
-	put(crossing, 16 * Sector + 156 + 10, both32(100));
-	put(crossing, Root * Sector + 68, hello);
-	bad(crossing, "record past the directory");
+	// Its header and name are inside the directory and only its end is not, so nothing else refuses it.
+	put(crossing, 16 * Sector + 156 + 10, both32(114));
+	put(crossing, Root * Sector + 68, record("HELLO.TXT;1", Data, 6, 0, string(10, 'x')));
+	bad(crossing, "record past the directory", "/HELLO.TXT");
 	r = record("x", Data, 6);
 	r[26] = 1;
 	bad<function_not_implemented_error>(makeISO({r}), "interleaved");
