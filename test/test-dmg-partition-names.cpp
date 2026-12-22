@@ -37,48 +37,72 @@ static std::string base64(const std::vector<uint8_t>& in)
 	return out;
 }
 
-// One partition of 8 sectors, stored as a single raw run
-static std::vector<uint8_t> makeImageBytes(const std::string& nameKeys, const char* magic = nullptr, size_t magicAt = 0)
+// A blkx entry whose data is stored as a single raw run
+struct Blkx
 {
-	const uint32_t sectors = 8;
-	std::vector<uint8_t> data(sectors * 512, 0);
-	if (magic)
-		memcpy(&data[magicAt], magic, strlen(magic));
+	int id;
+	uint64_t firstSector;
+	std::vector<uint8_t> data;
+	std::string nameKeys;
+};
 
-	std::vector<uint8_t> blkx(sizeof(BLKXTable) + 2 * sizeof(BLKXRun), 0);
-	BLKXTable* t = reinterpret_cast<BLKXTable*>(blkx.data());
-	t->fUDIFBlocksSignature = htobe32(0x6d697368);
-	t->infoVersion = htobe32(1);
-	t->firstSectorNumber = htobe64(0);
-	t->sectorCount = htobe64(sectors);
-	t->blocksRunCount = htobe32(2);
-	t->runs[0].type = htobe32(uint32_t(RunType::Raw));
-	t->runs[0].sectorCount = htobe64(sectors);
-	t->runs[0].compLength = htobe64(data.size());
-	t->runs[1].type = htobe32(uint32_t(RunType::Terminator));
-	t->runs[1].sectorStart = htobe64(sectors);
+static std::vector<uint8_t> makeUDIF(const std::vector<Blkx>& entries)
+{
+	std::vector<uint8_t> file;
+	std::string dicts;
+	uint64_t totalSectors = 0;
 
-	std::string xml =
+	for (const Blkx& entry : entries)
+	{
+		const uint64_t sectors = entry.data.size() / 512;
+		std::vector<uint8_t> blkx(sizeof(BLKXTable) + 2 * sizeof(BLKXRun), 0);
+		BLKXTable* t = reinterpret_cast<BLKXTable*>(blkx.data());
+		t->fUDIFBlocksSignature = htobe32(0x6d697368);
+		t->infoVersion = htobe32(1);
+		t->firstSectorNumber = htobe64(entry.firstSector);
+		t->sectorCount = htobe64(sectors);
+		t->blocksRunCount = htobe32(2);
+		t->runs[0].type = htobe32(uint32_t(RunType::Raw));
+		t->runs[0].sectorCount = htobe64(sectors);
+		t->runs[0].compOffset = htobe64(file.size());
+		t->runs[0].compLength = htobe64(entry.data.size());
+		t->runs[1].type = htobe32(uint32_t(RunType::Terminator));
+		t->runs[1].sectorStart = htobe64(sectors);
+
+		dicts += "<dict><key>Attributes</key><string>0x0050</string><key>Data</key><data>" + base64(blkx) +
+			"</data><key>ID</key><string>" + std::to_string(entry.id) + "</string>" + entry.nameKeys + "</dict>";
+		file.insert(file.end(), entry.data.begin(), entry.data.end());
+		totalSectors += sectors;
+	}
+
+	const std::string xml =
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>resource-fork</key><dict>"
-		"<key>blkx</key><array><dict><key>Attributes</key><string>0x0050</string><key>Data</key><data>" + base64(blkx) +
-		"</data><key>ID</key><string>0</string>" + nameKeys + "</dict></array></dict></dict></plist>\n";
+		"<key>blkx</key><array>" + dicts + "</array></dict></dict></plist>\n";
 
 	UDIFResourceFile koly;
 	memset(&koly, 0, sizeof(koly));
 	koly.fUDIFSignature = htobe32(UDIF_SIGNATURE);
 	koly.fUDIFVersion = htobe32(4);
 	koly.fUDIFHeaderSize = htobe32(512);
-	koly.fUDIFDataForkLength = htobe64(data.size());
-	koly.fUDIFXMLOffset = htobe64(data.size());
+	koly.fUDIFDataForkLength = htobe64(file.size());
+	koly.fUDIFXMLOffset = htobe64(file.size());
 	koly.fUDIFXMLLength = htobe64(xml.size());
-	koly.fUDIFSectorCount = htobe64(sectors);
+	koly.fUDIFSectorCount = htobe64(totalSectors);
 
-	std::vector<uint8_t> file(data);
 	file.insert(file.end(), xml.begin(), xml.end());
 	size_t kolyAt = file.size();
 	file.resize(kolyAt + 512, 0);
 	memcpy(&file[kolyAt], &koly, sizeof(koly));
 	return file;
+}
+
+// One partition of 8 sectors
+static std::vector<uint8_t> makeImageBytes(const std::string& nameKeys, const char* magic = nullptr, size_t magicAt = 0)
+{
+	std::vector<uint8_t> data(8 * 512, 0);
+	if (magic)
+		memcpy(&data[magicAt], magic, strlen(magic));
+	return makeUDIF({ { 0, 0, data, nameKeys } });
 }
 
 static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
@@ -168,10 +192,7 @@ public:
 
 static std::shared_ptr<Reader> protectiveMBR()
 {
-	ProtectiveMBR mbr = {};
-	mbr.partitions[0].type = MPT_GPT_FAKE_TYPE;
-	mbr.signature = MBR_SIGNATURE;
-	return std::make_shared<MemoryReader>(reinterpret_cast<const uint8_t*>(&mbr), sizeof(mbr));
+	return std::make_shared<MemoryReader>(makeProtectiveMBR());
 }
 
 static int checkPartitionTableReads()
@@ -202,8 +223,56 @@ static int checkPartitionTableReads()
 	return failures;
 }
 
+// A name with "(" and no ":" makes DMGDisk read the GPT stored in the image instead of the blkx names.
+// Block ID -1 is the protective MBR, ID 1 the partition table.
+static std::vector<uint8_t> makeGPTFallbackImage(bool withTable)
+{
+	const uint64_t firstLBA = 34;
+	std::vector<uint8_t> content(8 * 512, 0);
+	memcpy(&content[32], "NXSB", 4);
+
+	std::vector<Blkx> entries = {
+		{ -1, 0, makeProtectiveMBR(), "" },
+		{ 0, firstLBA, content, "<key>Name</key><string>disk image (Apple_APFS)</string>" },
+	};
+	if (withTable)
+	{
+		std::vector<uint8_t> table = makeAPFSEntry(firstLBA, content.size() / 512);
+		table.resize(512, 0);
+		entries.push_back({ 1, 2, table, "" });
+	}
+	return makeUDIF(entries);
+}
+
+static int checkGPTFallback()
+{
+	int failures = 0;
+
+	const std::string apfs = openBytes(makeGPTFallbackImage(true));
+	if (apfs.find("APFS") == std::string::npos)
+	{
+		fprintf(stderr, "FAIL UDIF GPT fallback with an APFS partition: \"%s\"\n", apfs.c_str());
+		failures++;
+	}
+	else
+		printf("ok UDIF GPT fallback reaches the APFS reader\n");
+
+	const std::string missing = openBytes(makeGPTFallbackImage(false));
+	if (missing != "Missing GPT partition table")
+	{
+		fprintf(stderr, "FAIL UDIF GPT fallback without a table: \"%s\"\n", missing.c_str());
+		failures++;
+	}
+	else
+		printf("ok UDIF GPT fallback without a table is an I/O error\n");
+	return failures;
+}
+
 int main()
 {
+	// keep the "ok" lines when a sanitizer aborts the program
+	setvbuf(stdout, nullptr, _IOLBF, 0);
+
 	int failures = 0;
 	failures += check("Name only", "<key>Name</key><string>whole disk (Apple_HFS : 0)</string>", "whole disk", "Apple_HFS");
 	failures += check("CFName only", "<key>CFName</key><string>disk image (Apple_HFSX : 0)</string>", "disk image", "Apple_HFSX");
@@ -232,6 +301,7 @@ int main()
 
 	failures += checkAPFSPartitionType();
 	failures += checkPartitionTableReads();
+	failures += checkGPTFallback();
 
 	return failures ? 1 : 0;
 }
