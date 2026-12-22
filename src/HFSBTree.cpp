@@ -93,7 +93,6 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 		case NodeKind::kBTIndexNode:
 		{
 			int position;
-			uint32_t* childIndex;
 
 			if (wildcard)
 			{
@@ -115,9 +114,7 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 				position = 0;
 			
 			// recurse down
-			childIndex = node.getRecordData<uint32_t>(position);
-			
-			return traverseTree(be(*childIndex), indexKey, comp, wildcard);
+			return traverseTree(node.getChildNodeIndex(position), indexKey, comp, wildcard);
 		}
 		case NodeKind::kBTLeafNode:
 		{

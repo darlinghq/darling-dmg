@@ -108,6 +108,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(ReadPathTest dmg)
 	add_test(NAME ReadPathTest COMMAND ReadPathTest)
 
+	add_executable(HFSBTreeAlignmentTest test/test-hfs-btree-alignment.cpp)
+	target_include_directories(HFSBTreeAlignmentTest PRIVATE src)
+	target_link_libraries(HFSBTreeAlignmentTest dmg)
+	add_test(NAME HFSBTreeAlignmentTest COMMAND HFSBTreeAlignmentTest)
+
 	add_executable(ClassicHFSBTreeTest test/test-classic-hfs-btree.cpp)
 	target_include_directories(ClassicHFSBTreeTest PRIVATE src)
 	target_link_libraries(ClassicHFSBTreeTest dmg)
