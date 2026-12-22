@@ -1,4 +1,5 @@
 #include "HFSAttributeBTree.h"
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 #include <unicode/unistr.h>
@@ -8,6 +9,15 @@ using icu::UnicodeString;
 HFSAttributeBTree::HFSAttributeBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone)
 : HFSBTree(fork, zone, "Attribute")
 {
+}
+
+// The name is part of the key, and the key is within the node
+static uint16_t nameLength(const HFSPlusAttributeKey* key)
+{
+	const uint16_t length = be(key->attrNameLength);
+	if (offsetof(HFSPlusAttributeKey, attrName) + length * sizeof(unichar) > sizeof(key->keyLength) + be(key->keyLength))
+		throw io_error("Attribute name longer than its key");
+	return length;
 }
 
 // A record's place and the length of its inline data come from the image: both must stay inside the node.
@@ -37,7 +47,7 @@ std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalo
 		HFSBTreeNode& leaf = *leafPtr;
 		for (int i = 0; i < leaf.recordCount(); i++)
 		{
-			HFSPlusAttributeKey* recordKey = leaf.getRecordKey<HFSPlusAttributeKey>(i);
+			HFSPlusAttributeKey* recordKey = leaf.getFixedKey<HFSPlusAttributeKey>(i);
 			HFSPlusAttributeDataInline* data;
 			std::vector<uint8_t> vecData;
 			std::string name;
@@ -53,7 +63,7 @@ std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalo
 				continue;
 			
 			vecData = std::vector<uint8_t>(data->attrData, &data->attrData[be(data->attrSize)]);
-			name = UnicharToString(be(recordKey->attrNameLength), recordKey->attrName);
+			name = UnicharToString(nameLength(recordKey), recordKey->attrName);
 			
 			rv[name] = vecData;
 		}
@@ -72,6 +82,9 @@ bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrNa
 	key.fileID = htobe32(cnid);
 	
 	key.attrNameLength = StringToUnichar(attrName, key.attrName, sizeof(key.attrName));
+	// the comparator reads this key like one from the tree
+	key.keyLength = htobe16(offsetof(HFSPlusAttributeKey, attrName) - sizeof(key.keyLength)
+			+ key.attrNameLength * sizeof(unichar));
 	key.attrNameLength = htobe16(key.attrNameLength);
 	
 	leafNodePtr = findLeafNode((Key*) &key, cnidAttrComparator);
@@ -81,12 +94,15 @@ bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrNa
 	HFSBTreeNode& leafNode = *leafNodePtr; // convenience
 	for (int i = 0; i < leafNode.recordCount(); i++)
 	{
-		HFSPlusAttributeKey* recordKey = leafNode.getRecordKey<HFSPlusAttributeKey>(i);
+		HFSPlusAttributeKey* recordKey = leafNode.getFixedKey<HFSPlusAttributeKey>(i);
 		HFSPlusAttributeDataInline* data;
 		
-		UnicodeString recAttrName((char*)recordKey->attrName, be(recordKey->attrNameLength)*2, "UTF-16BE");
+		if (be(recordKey->fileID) != cnid)
+			continue;
+		recordKey = leafNode.getRecordKey<HFSPlusAttributeKey>(i);
+		UnicodeString recAttrName((char*)recordKey->attrName, nameLength(recordKey)*2, "UTF-16BE");
 
-		if (be(recordKey->fileID) == cnid && recAttrName == ucAttrName)
+		if (recAttrName == ucAttrName)
 		{
 			data = leafNode.getRecordData<HFSPlusAttributeDataInline>(i);
 			checkRecord(leafNode, data);
@@ -118,8 +134,8 @@ int HFSAttributeBTree::cnidAttrComparator(const Key* indexKey, const Key* desire
 	{
 		UnicodeString desiredName, indexName;
 		
-		desiredName = UnicodeString((char*)desiredAttributeKey->attrName, be(desiredAttributeKey->attrNameLength)*2, "UTF-16BE");
-		indexName = UnicodeString((char*)indexAttributeKey->attrName, be(indexAttributeKey->attrNameLength)*2, "UTF-16BE");
+		desiredName = UnicodeString((char*)desiredAttributeKey->attrName, nameLength(desiredAttributeKey)*2, "UTF-16BE");
+		indexName = UnicodeString((char*)indexAttributeKey->attrName, nameLength(indexAttributeKey)*2, "UTF-16BE");
 		
 		return indexName.compare(desiredName);
 	}

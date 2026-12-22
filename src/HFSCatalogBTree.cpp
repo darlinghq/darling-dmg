@@ -4,6 +4,7 @@
 #include <unicode/unistr.h>
 #include "unichar.h"
 #include <sstream>
+#include <cstddef>
 #include <cstring>
 using icu::UnicodeString;
 static const int MAX_SYMLINKS = 50;
@@ -207,11 +208,13 @@ std::string HFSCatalogBTree::volumeName()
 	{
 		for (int i = 0; i < leafPtr->recordCount(); i++)
 		{
-			HFSPlusCatalogKey* recordKey = leafPtr->getRecordKey<HFSPlusCatalogKey>(i);
+			HFSPlusCatalogKey* recordKey = leafPtr->getFixedKey<HFSPlusCatalogKey>(i);
+			// Test the parent first: a damaged record of another folder must not fail this one
+			if (be(recordKey->parentID) != kHFSRootParentID)
+				continue;
 			HFSPlusCatalogFileOrFolder* ff = leafPtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
 
-			if (be(recordKey->parentID) == kHFSRootParentID && be(ff->folder.recordType) == RecordType::kHFSPlusFolderRecord
-				&& be(ff->folder.folderID) == kHFSRootFolderID)
+			if (be(ff->folder.recordType) == RecordType::kHFSPlusFolderRecord && be(ff->folder.folderID) == kHFSRootFolderID)
 			{
 				return UnicharToString(recordKey->nodeName);
 			}
@@ -304,6 +307,14 @@ int HFSCatalogBTree::stat(std::string path, HFSPlusCatalogFileOrFolder* s)
 }
 extern int mustbreak;
 
+// The name is part of the key, and the key is within the node
+static void checkName(const HFSPlusCatalogKey* key)
+{
+	if (offsetof(HFSPlusCatalogKey, nodeName.string) + be(key->nodeName.length) * sizeof(unichar)
+			> sizeof(key->keyLength) + be(key->keyLength))
+		throw io_error("Catalog name longer than its key");
+}
+
 void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId(std::shared_ptr<HFSBTreeNode> leafNodePtr, HFSCatalogNodeID cnid, std::map<std::string, std::shared_ptr<HFSPlusCatalogFileOrFolder>>& map)
 {
 	appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentIdAndName(leafNodePtr, cnid, "", map);
@@ -317,6 +328,10 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 		HFSPlusCatalogFileOrFolder* ff;
 		RecordType recType;
 
+		recordKey = leafNodePtr->getFixedKey<HFSPlusCatalogKey>(i);
+		// Test the parent first: a damaged record of another folder must not fail this one
+		if (be(recordKey->parentID) != cnid)
+			continue;
 		recordKey = leafNodePtr->getRecordKey<HFSPlusCatalogKey>(i);
 		ff = leafNodePtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
 
@@ -333,25 +348,21 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 			{
 				
 				// do NOT skip "\0\0\0\0HFS+ Private Data", we need it to get is folderID in constructor
-				if ( /* recordKey->nodeName.string[0] != 0 &&*/ be(recordKey->parentID) == cnid)
+				checkName(recordKey);
+				bool equal = name.empty();
+				if (!equal)
 				{
-					bool equal = name.empty();
-					if (!equal)
-					{
-						if (isCaseSensitive())
-							equal = EqualCase(recordKey->nodeName, name);
-						else
-							equal = EqualNoCase(recordKey->nodeName, name);
-					}
-
-					if (equal)
-					{
-						std::string name = UnicharToString(recordKey->nodeName);
-						map[name] = std::shared_ptr<HFSPlusCatalogFileOrFolder>(leafNodePtr, ff); // retain leafPtr, act as a HFSPlusCatalogFileOrFolder
-					}
+					if (isCaseSensitive())
+						equal = EqualCase(recordKey->nodeName, name);
+					else
+						equal = EqualNoCase(recordKey->nodeName, name);
 				}
-				//else
-				//	std::cerr << "CNID not matched - " << cnid << " required\n";
+
+				if (equal)
+				{
+					std::string name = UnicharToString(recordKey->nodeName);
+					map[name] = std::shared_ptr<HFSPlusCatalogFileOrFolder>(leafNodePtr, ff); // retain leafPtr, act as a HFSPlusCatalogFileOrFolder
+				}
 				break;
 			}
 			case RecordType::kHFSPlusFolderThreadRecord:

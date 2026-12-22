@@ -30,7 +30,7 @@ public:
 		
 		int32_t read = treeReader->read(&m_descriptorData[0], nodeSize, uint64_t(nodeSize)*nodeIndex);
 		if (read < nodeSize)
-			throw std::runtime_error("Short read of BTree node. "+std::to_string(read)+" bytes read instead of "+std::to_string(nodeSize));
+			throw io_error("Short read of BTree node. "+std::to_string(read)+" bytes read instead of "+std::to_string(nodeSize));
 
 		initConveniencePointerFromBuffer();
 	}
@@ -85,7 +85,9 @@ public:
 		return reinterpret_cast<KeyType*>(descPtr() + sizeof(BTNodeDescriptor));
 	}
 	
-	template<typename KeyType> KeyType* getRecordKey(uint16_t recordIndex) const
+	// A key up to its name, which in every HFS+ tree ends within 14 bytes. The key length is
+	// not checked: only getRecordKey() allows reading further.
+	template<typename KeyType> KeyType* getFixedKey(uint16_t recordIndex) const
 	{
 		// The record count and the offsets come from the image
 		if (recordIndex >= recordCount())
@@ -93,9 +95,22 @@ public:
 		checkInNode((recordIndex + 1) * sizeof(uint16_t)); // the table grows down from the end
 		
 		uint16_t recordOffset = be(*(m_firstRecordOffset - recordIndex));
-		checkInNode(recordOffset + sizeof(uint16_t));
+		checkInNode(recordOffset + 14);
 		
 		return reinterpret_cast<KeyType*>(descPtr() + recordOffset);
+	}
+	
+	template<typename KeyType> KeyType* getRecordKey(uint16_t recordIndex) const
+	{
+		char* key = getFixedKey<char>(recordIndex);
+		const size_t recordOffset = key - descPtr();
+		uint16_t keyLength;
+
+		// A record of a damaged tree can start at an odd offset
+		memcpy(&keyLength, key, sizeof(keyLength));
+		checkInNode(recordOffset + sizeof(uint16_t) + be(keyLength));
+		
+		return reinterpret_cast<KeyType*>(key);
 	}
 	
 	template<typename DataType> DataType* getRecordData(uint16_t recordIndex) const
@@ -103,9 +118,7 @@ public:
 		char* keyPtr = getRecordKey<char>(recordIndex);
 		uint16_t keyLength;
 
-		// A record of a damaged tree can start at an odd offset
 		memcpy(&keyLength, keyPtr, sizeof(keyLength));
-		checkInNode(keyPtr - descPtr() + sizeof(uint16_t) + be(keyLength));
 		
 		return reinterpret_cast<DataType*>(keyPtr + be(keyLength) + sizeof(uint16_t));
 	}
