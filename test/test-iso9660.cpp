@@ -315,6 +315,112 @@ void testContainers(const Bytes& hfs)
 	Opened compressed(udif(plainISO()));
 	CHECK(compressed.volume().volumeName() == "TESTDISC" && compressed.read("/HELLO.TXT") == "Hello\n");
 }
+
+// Opening the image, listing "/" and reading the path must fail with Error.
+template <typename Error = io_error>
+void bad(const Bytes& image, const string& name, const string& path = "/x")
+{
+	expect<Error>([&] {
+		Opened disc(image);
+		disc.volume().listDirectory("/");
+		disc.read(path);
+	}, name);
+}
+
+void testHostile()
+{
+	bad(makeISO({record("x", Data, 0xffffff00)}), "file past the end");
+	expect<io_error>([] {
+		Opened(makeISO({record("x", 1000000, 6)})).volume().openFile("/x");
+	}, "file beyond the image");
+	bad(makeISO({record("x", 1000000, Sector, 2)}), "directory beyond the image", "/x/y");
+	Bytes huge = makeISO({record("x", Data, 16 * 1024 * 1024 + Sector, 2)});
+	huge.resize(17 * 1024 * 1024);
+	bad(huge, "huge directory", "/x/y");
+	string r = hello;
+	r[0] = 20;
+	bad(makeISO({r}), "short record");
+	r = hello;
+	r[32] = 120;
+	bad(makeISO({r}), "name past the record");
+	Bytes crossing = makeISO({});
+	put(crossing, 16 * Sector + 156 + 10, both32(100));
+	put(crossing, Root * Sector + 68, hello);
+	bad(crossing, "record past the directory");
+	r = hello;
+	r[26] = 1;
+	bad<function_not_implemented_error>(makeISO({r}), "interleaved");
+	bad(makeISO({record("x", Data, 6, 0x80)}), "unfinished multi-extent");
+	bad(makeISO({record("x", Data, 6, 0x80), record("y", Data, 6)}), "mixed multi-extent");
+	bad<function_not_implemented_error>(makeISO({record("x", Sub, Sector, 0x82), record("x", Sub, Sector, 2)}),
+			"multi-extent directory");
+	Bytes loop = makeISO({record("x", Sub, Sector, 2)});
+	directory(loop, Sub, {record("y", Root, Sector, 2)});
+	bad(loop, "directory loop", "/x/y/x");
+	Bytes blocks = plainISO();
+	put(blocks, 16 * Sector + 128, both16(512));
+	bad<function_not_implemented_error>(blocks, "block size");
+	Bytes noRoot = plainISO();
+	noRoot[16 * Sector + 156 + 25] = 0;
+	bad(noRoot, "root is not a directory");
+	Bytes secondary = plainISO();
+	secondary[16 * Sector] = 0;
+	bad(secondary, "no primary descriptor");
+	Bytes blank(40 * Sector);
+	bad<function_not_implemented_error>(blank, "no descriptors");
+
+	const auto rock = [](const string& use) { return makeISO({record("x", Data, 6, 0, use)}, announce); };
+	bad(rock(nm("a/b")), "slash in a name");
+	bad(rock(nm("..")), "dot dot name");
+	bad(rock(string("NM\2\1", 4)), "short system use entry");
+	bad(rock(string("NM\x40\1\0", 5)), "system use entry past the record");
+	bad(rock(ce(0, Sector + 1)), "large continuation area");
+	bad(rock(ce(Sector * 100, 8)), "continuation beyond the image");
+	bad(rock(susp("SL", string(1, 0) + string("\0\x40", 2))), "link component past the entry");
+	bad(rock(susp("CL", both32(1000000))), "relocation beyond the image");
+	bad(rock(susp("CL", both32(2))), "relocation to nothing");
+	Bytes cycle = rock(ce(0, 28));
+	put(cycle, Continuation * Sector, ce(0, 28));
+	bad(cycle, "continuation loop");
+
+	// A record too short for its header, in the last bytes of a sector.
+	string filler = record(string(1, 0), Root, Sector, 2);
+	filler.resize(254);
+	filler[0] = char(254);
+	Bytes truncated = makeISO({filler, filler, filler, filler, filler, filler, filler});
+	filler.resize(196);
+	filler[0] = char(196);
+	put(truncated, Root * Sector + 68 + 7 * 254, filler + string(1, 4));
+	bad(truncated, "short record at the end of a sector");
+
+	// An extended attribute record comes before the data, and SP says how many bytes to skip in other records.
+	r = record("x", Data - 1, 6);
+	r[1] = 1;
+	CHECK(Opened(makeISO({r})).read("/x") == "Hello\n");
+	Opened skipping(makeISO({record("y", Data, 6, 0, "??" + nm("skipped"))}, susp("SP", "\xbe\xef\2")));
+	CHECK(skipping.read("/skipped") == "Hello\n");
+
+	// Seven long name entries in one area pass the limit for a name.
+	string names;
+	for (int i = 0; i < 7; ++i)
+		names += nm(string(240, 'a'), 1);
+	Bytes longName = rock(ce(0, names.size()));
+	put(longName, Continuation * Sector, names);
+	bad(longName, "name too long");
+
+	// A link target needs three such areas, one per sector, to pass its limit.
+	Bytes longLink = rock(ce(0, 7 * 247 + 28));
+	for (int area = 0; area < 3; ++area)
+	{
+		string links;
+		for (int i = 0; i < 7; ++i)
+			links += susp("SL", string(1, 0) + component(string(240, 'a')));
+		if (area < 2)
+			links += ce((area + 1) * Sector, 7 * 247 + (area ? 0 : 28));
+		put(longLink, (Continuation + area) * Sector, links);
+	}
+	bad(longLink, "link target too long");
+}
 }
 
 int main(int argc, char** argv)
@@ -333,6 +439,7 @@ int main(int argc, char** argv)
 		testPlain();
 		testNames();
 		testContainers(hfs);
+		testHostile();
 	}
 	catch (const std::exception& error)
 	{
