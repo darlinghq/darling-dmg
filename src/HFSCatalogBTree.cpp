@@ -212,7 +212,8 @@ std::string HFSCatalogBTree::volumeName()
 			// Test the parent first: a damaged record of another folder must not fail this one
 			if (be(recordKey->parentID) != kHFSRootParentID)
 				continue;
-			HFSPlusCatalogFileOrFolder* ff = leafPtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
+			HFSPlusCatalogFileOrFolder* ff = leafPtr->getRecordData<HFSPlusCatalogFileOrFolder>(i,
+					offsetof(HFSPlusCatalogFolder, folderID) + sizeof(HFSCatalogNodeID));
 
 			if (be(ff->folder.recordType) == RecordType::kHFSPlusFolderRecord && be(ff->folder.folderID) == kHFSRootFolderID)
 			{
@@ -434,7 +435,7 @@ void HFSCatalogBTree::dumpTree(int nodeIndex, int depth) const
 				keyName.toUTF8String(str);
 	
 				// recurse down
-				uint32_t* childIndex = node.getRecordData<uint32_t>(i);
+				uint32_t* childIndex = node.getRecordData<uint32_t>(i, sizeof(uint32_t));
 #ifdef DEBUG
 				printf("Index Node(%4d,%4zd) %s %s(%d) ->child %d\n", nodeIndex, i, std::string(depth, ' ').c_str(), str.c_str(), be(key->parentID), be(*childIndex));
 //				std::cout << "Index node(" << nodeIndex << "): " << std::string(depth, ' ') << str << "(" << be(key->parentID) << ")\n";

@@ -35,10 +35,6 @@ HFSBTree::HFSBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, const char* c
 	if (nodeSize < 512 || (nodeSize & (nodeSize - 1)))
 		throw io_error("Invalid BTree node size: " + std::to_string(nodeSize));
 	
-	// Node numbers have 32 bits: with two or more children per index node, no tree is deeper.
-	if (be(m_header.treeDepth) > 32)
-		throw io_error("Invalid BTree depth: " + std::to_string(be(m_header.treeDepth)));
-	
 	//std::cout << "leaf records: " << be(m_header.leafRecords) << std::endl;
 	//std::cout << "node size: " << be(m_header.nodeSize) << std::endl;
 	//std::cout << "first leaf node: " << be(m_header.firstLeafNode) << std::endl;
@@ -52,7 +48,9 @@ HFSBTree::HFSBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, const char* c
 
 std::shared_ptr<HFSBTreeNode> HFSBTree::findLeafNode(const Key* indexKey, KeyComparator comp, bool wildcard)
 {
-	return traverseTree(be(m_header.rootNode), indexKey, comp, wildcard, be(m_header.treeDepth));
+	// Node numbers have 32 bits: with two or more children per index node, no tree is deeper.
+	// The treeDepth of the header is not used, so that a tree with a wrong one still reads.
+	return traverseTree(be(m_header.rootNode), indexKey, comp, wildcard, 32);
 }
 
 std::vector<std::shared_ptr<HFSBTreeNode>> HFSBTree::findLeafNodes(const Key* indexKey, KeyComparator comp)
@@ -104,10 +102,9 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 		{
 			int position;
 
-			// TN1150: treeDepth counts the levels down to the leaves. An index node which points
-			// back to an ancestor would otherwise be followed without end.
+			// An index node which points back to an ancestor would otherwise be followed without end
 			if (levels < 2)
-				throw io_error("BTree deeper than its header says");
+				throw io_error("BTree deeper than 32 levels");
 
 			if (wildcard)
 			{

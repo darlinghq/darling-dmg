@@ -114,7 +114,7 @@ public:
 	}
 	
 	// size: the bytes of the data which the caller reads
-	template<typename DataType> DataType* getRecordData(uint16_t recordIndex, size_t size = 0) const
+	template<typename DataType> DataType* getRecordData(uint16_t recordIndex, size_t size) const
 	{
 		char* keyPtr = getRecordKey<char>(recordIndex);
 		uint16_t keyLength;

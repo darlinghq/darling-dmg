@@ -87,7 +87,7 @@ void walk(const Tree& shape, const std::string& name)
 		throw std::logic_error("no node found");
 	for (int i = 0; i < node->recordCount(); i++)
 	{
-		volatile char first = *node->getRecordData<char>(i);
+		volatile char first = *node->getRecordData<char>(i, 1);
 		(void) first;
 	}
 }
@@ -387,15 +387,16 @@ int main(int argc, char** argv)
 
 	{
 		Tree tree;
-		tree.depth = 32;
-		expect("tree-depth-32", tree, true);
+		// two levels, whatever the header says
+		tree.depth = 1;
+		expect("tree-depth-low", tree, true);
 		tree.depth = 33;
-		check("tree-depth-33", [&] { walk(tree, "tree-depth-33"); }, false, "Invalid BTree depth: 33");
+		expect("tree-depth-high", tree, true);
 	}
 	{
 		Tree tree;
 		tree.child = 1; // the root
-		check("index-cycle", [&] { walk(tree, "index-cycle"); }, false, "BTree deeper than its header says");
+		check("index-cycle", [&] { walk(tree, "index-cycle"); }, false, "BTree deeper than 32 levels");
 	}
 
 	// A folder record which ends where the offsets begin: shorter than a file record
