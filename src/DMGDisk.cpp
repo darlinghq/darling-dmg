@@ -317,6 +317,22 @@ std::shared_ptr<Reader> DMGDisk::readerForPartition(int index)
 	throw io_error("No usable partition data in the image");
 }
 
+std::shared_ptr<Reader> DMGDisk::readerForDiskStart()
+{
+	BLKXTable* table = loadBLKXTableForPartition(-1);
+	if (!table || be(table->firstSectorNumber) != 0)
+	{
+		operator delete(table);
+		return nullptr;
+	}
+
+	std::shared_ptr<Reader> data = m_reader;
+	const uint64_t dataOffset = be(m_udif.fUDIFDataForkOffset);
+	if (dataOffset)
+		data.reset(new SubReader(m_reader, dataOffset, m_reader->length() - dataOffset));
+	return std::make_shared<DMGPartition>(data, table);
+}
+
 std::shared_ptr<Reader> DMGDisk::readerForKolyBlock(int index)
 {
 	BLKXTable* table = loadBLKXTableForPartition(index);

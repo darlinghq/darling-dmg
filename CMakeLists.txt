@@ -43,6 +43,7 @@ set(dmg_sources
 	src/ClassicHFSBTree.cpp
 	src/ClassicHFSStorage.cpp
 	src/ClassicHFSVolume.cpp
+	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
 	src/MountPointName.cpp
@@ -91,6 +92,17 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DMGPartitionNamesTest dmg)
 	add_test(NAME DMGPartitionNamesTest COMMAND DMGPartitionNamesTest)
 
+	add_executable(GPTSectorSizesTest test/test-gpt-sector-sizes.cpp)
+	target_include_directories(GPTSectorSizesTest PRIVATE src)
+	target_link_libraries(GPTSectorSizesTest dmg)
+	add_test(NAME GPTSectorSizesTest COMMAND GPTSectorSizesTest
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
+	add_executable(DMGRunTableTest test/test-dmg-run-table.cpp)
+	target_include_directories(DMGRunTableTest PRIVATE src)
+	target_link_libraries(DMGRunTableTest dmg)
+	add_test(NAME DMGRunTableTest COMMAND DMGRunTableTest)
+
 	add_executable(ReadPathTest test/test-read-path.cpp)
 	target_include_directories(ReadPathTest PRIVATE src)
 	target_link_libraries(ReadPathTest dmg)
@@ -106,6 +118,18 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(ClassicHFSStorageTest dmg)
 	add_test(NAME ClassicHFSStorageTest COMMAND ClassicHFSStorageTest)
 
+	add_executable(ISO9660Test test/test-iso9660.cpp)
+	target_include_directories(ISO9660Test PRIVATE src)
+	target_link_libraries(ISO9660Test dmg)
+	add_test(NAME ISO9660Test COMMAND ISO9660Test "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+	set_tests_properties(ISO9660Test PROPERTIES TIMEOUT 60)
+
+	add_executable(DiskCopy42Test test/test-diskcopy42.cpp)
+	target_include_directories(DiskCopy42Test PRIVATE src)
+	target_link_libraries(DiskCopy42Test dmg)
+	add_test(NAME DiskCopy42Test COMMAND DiskCopy42Test
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
 	add_executable(ClassicHFSReadPathTest test/test-classic-hfs-read-path.cpp)
 	target_include_directories(ClassicHFSReadPathTest PRIVATE src)
 	target_link_libraries(ClassicHFSReadPathTest dmg)
@@ -119,6 +143,16 @@ if (WITH_DMG_TESTS)
 		FAIL_REGULAR_EXPRESSION "Possible reasons")
 	add_test(NAME UnsupportedImageTest COMMAND darling-dmg "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" mount-point)
 	set_tests_properties(UnsupportedImageTest PROPERTIES PASS_REGULAR_EXPRESSION "Possible reasons")
+
+	add_executable(FuseErrorsTest test/test-fuse-errors.cpp)
+	target_include_directories(FuseErrorsTest PRIVATE src)
+	target_link_libraries(FuseErrorsTest -lfuse dmg)
+	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
+
+	add_executable(CachedReaderTest test/test-cached-reader.cpp)
+	target_include_directories(CachedReaderTest PRIVATE src)
+	target_link_libraries(CachedReaderTest dmg)
+	add_test(NAME CachedReaderTest COMMAND CachedReaderTest)
 
 	if (APFS_FUSE_SOURCE_DIR)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)

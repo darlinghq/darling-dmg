@@ -1,4 +1,5 @@
 #include "SubReader.h"
+#include <algorithm>
 
 SubReader::SubReader(std::shared_ptr<Reader> parent, uint64_t offset, uint64_t size)
 : m_parent(parent), m_offset(offset), m_size(size)
@@ -7,10 +8,9 @@ SubReader::SubReader(std::shared_ptr<Reader> parent, uint64_t offset, uint64_t s
 
 int32_t SubReader::read(void* buf, int32_t count, uint64_t offset)
 {
-	if (offset > m_size)
+	if (count <= 0 || offset >= m_size)
 		return 0;
-	if (offset+count > m_size)
-		count = m_size - offset;
+	count = std::min<uint64_t>(count, m_size - offset);
 	
 	return m_parent->read(buf, count, offset + m_offset);
 }

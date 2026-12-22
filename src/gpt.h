@@ -31,6 +31,9 @@ struct ProtectiveMBR
 struct GPTHeader
 {
 	char signature[8];
+	uint32_t revision;
+	uint32_t headerSize;
+	uint32_t headerCRC32;
 	// TODO
 };
 

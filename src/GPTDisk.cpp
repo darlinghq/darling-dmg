@@ -2,7 +2,10 @@
 #include <stdexcept>
 #include <sstream>
 #include <iomanip>
+#include <cstddef>
 #include <cstring>
+#include <zlib.h>
+#include "be.h"
 #include "gpt.h"
 #include "SubReader.h"
 #include "exceptions.h"
@@ -56,17 +59,39 @@ std::string GPTDisk::makeGUID(const GPT_GUID& guid)
 	return ss.str();
 }
 
+// Whether a valid header is at LBA 1 for this sector size (UEFI specification, "GPT Header")
+bool GPTDisk::hasHeader(Reader& reader, uint32_t sectorSize)
+{
+	std::vector<uint8_t> sector(sectorSize);
+	if (reader.read(sector.data(), sectorSize, sectorSize) != int32_t(sectorSize))
+		return false;
+
+	GPTHeader header;
+	memcpy(&header, sector.data(), sizeof(header));
+	const uint32_t size = le(header.headerSize);
+	if (memcmp(header.signature, GPT_SIGNATURE, sizeof(header.signature)) != 0 || size < 92 || size > sectorSize)
+		return false;
+
+	// the checksum is computed with its own field zeroed
+	memset(&sector[offsetof(GPTHeader, headerCRC32)], 0, sizeof(header.headerCRC32));
+	return crc32(0, sector.data(), size) == le(header.headerCRC32);
+}
+
 void GPTDisk::loadPartitions(std::shared_ptr<Reader> table)
 {
 	uint64_t offset;
 	int32_t rd;
 	GPTPartition part[128];
+	uint32_t sectorSize = 512;
 
 	if (table)
 		offset = 0;
 	else
 	{
-		offset = 2*512;
+		// A disk with no valid header for either size is read as 512 byte sectors
+		if (!hasHeader(*m_reader, 512) && hasHeader(*m_reader, 4096))
+			sectorSize = 4096;
+		offset = 2 * sectorSize;
 		table = m_reader;
 	}
 
@@ -83,8 +108,8 @@ void GPTDisk::loadPartitions(std::shared_ptr<Reader> table)
 			name[j] = char(part[i].name[j]);
 
 		p.name = name;
-		p.size = (part[i].lastLBA - part[i].firstLBA + 1) * 512;
-		p.offset = part[i].firstLBA * 512;
+		p.size = (part[i].lastLBA - part[i].firstLBA + 1) * sectorSize;
+		p.offset = part[i].firstLBA * sectorSize;
 
 		if (typeGUID == GUID_EMPTY)
 			p.type = "Apple_Free";

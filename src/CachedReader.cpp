@@ -25,8 +25,11 @@ int32_t CachedReader::read(void* buf, int32_t count, uint64_t offset)
 	std::cout << "CachedReader::read(): offset=" << offset << ", count=" << count << std::endl;
 #endif
 
-	if (count+offset > length())
-		count = length() - offset;
+	// Compare before subtracting: past the end, the difference would turn into a large count.
+	const uint64_t size = length();
+	if (count <= 0 || offset >= size)
+		return 0;
+	count = std::min<uint64_t>(count, size - offset);
 	
 	while (done < count)
 	{

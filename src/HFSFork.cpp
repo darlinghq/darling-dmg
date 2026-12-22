@@ -49,13 +49,10 @@ int32_t HFSFork::read(void* buf, int32_t count, uint64_t offset)
 	uint32_t read = 0;
 	uint64_t offsetInExtent;
 	
-	if (offset > be(m_fork.logicalSize))
-		count = 0;
-	else if (offset+count > be(m_fork.logicalSize))
-		count = be(m_fork.logicalSize) - offset;
-	
-	if (!count)
+	// Compare before mixing signs: a negative count would turn into a huge one.
+	if (count <= 0 || offset >= be(m_fork.logicalSize))
 		return 0;
+	count = std::min<uint64_t>(count, be(m_fork.logicalSize) - offset);
 	
 	firstExtent = -1;
 	blocksSoFar = 0;
@@ -109,7 +106,9 @@ int32_t HFSFork::read(void* buf, int32_t count, uint64_t offset)
 		reallyRead = m_volume->m_reader->read((char*)buf + read, thistime, volumeOffset);
 		assert(reallyRead <= thistime);
 		
-		read += reallyRead;
+		// The backing reader answers -1 to an offset it cannot take.
+		if (reallyRead > 0)
+			read += reallyRead;
 		
 		if (reallyRead != thistime)
 		{
