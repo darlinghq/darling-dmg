@@ -3,10 +3,22 @@
 #include <stdexcept>
 #include <unicode/unistr.h>
 #include "unichar.h"
+#include "exceptions.h"
 using icu::UnicodeString;
 HFSAttributeBTree::HFSAttributeBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone)
 : HFSBTree(fork, zone, "Attribute")
 {
+}
+
+// A record's place and the length of its inline data come from the image: both must stay inside the node.
+static void checkRecord(const HFSBTreeNode& node, const HFSPlusAttributeDataInline* data)
+{
+	const char* begin = reinterpret_cast<const char*>(node.descriptor());
+	const char* record = reinterpret_cast<const char*>(data);
+	const ptrdiff_t room = begin + node.nodeSize() - record;
+	if (room < ptrdiff_t(sizeof(*data)) ||
+			(be(data->recordType) == kHFSPlusAttrInlineData && be(data->attrSize) > room - sizeof(*data)))
+		throw io_error("Attribute record outside its B-tree node");
 }
 
 std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalogNodeID cnid)
@@ -34,6 +46,7 @@ std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalo
 				continue;
 
 			data = leaf.getRecordData<HFSPlusAttributeDataInline>(i);
+			checkRecord(leaf, data);
 
 			// process data
 			if (be(data->recordType) != kHFSPlusAttrInlineData)
@@ -76,6 +89,7 @@ bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrNa
 		if (be(recordKey->fileID) == cnid && recAttrName == ucAttrName)
 		{
 			data = leafNode.getRecordData<HFSPlusAttributeDataInline>(i);
+			checkRecord(leafNode, data);
 
 			// process data
 			if (be(data->recordType) != kHFSPlusAttrInlineData)

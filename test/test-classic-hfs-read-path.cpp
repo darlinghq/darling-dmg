@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "DiskImage.h"
+#include "HFSFork.h"
+#include "HFSVolume.h"
+#include "HFSZlibReader.h"
+#include "MemoryReader.h"
+#include "SubReader.h"
 #include "apm.h"
 #include "be.h"
 #include "dmg.h"
@@ -257,8 +262,39 @@ void plusTreeHeader(uint8_t* output, uint16_t maxKeyLength, unsigned records, bo
 	put16(output + PlusBlockSize - 8, PlusBlockSize - 8);
 }
 
-Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanion = false, bool compressed = false)
+// An attributes B-tree of two nodes whose leaf holds the com.apple.decmpfs attribute of one file.
+void putDecmpfsTree(uint8_t* tree, uint32_t fileID, const Bytes& value, uint32_t recordedSize)
 {
+	plusTreeHeader(tree, 264, 1, true);
+	uint8_t* leaf = tree + PlusBlockSize;
+	BTNodeDescriptor descriptor{};
+	descriptor.kind = NodeKind::kBTLeafNode;
+	descriptor.height = 1;
+	descriptor.numRecords = htobe16(1);
+	memcpy(leaf, &descriptor, sizeof(descriptor));
+
+	const std::string name = "com.apple.decmpfs";
+	uint8_t* key = leaf + sizeof(descriptor);
+	put16(key, 12 + 2 * name.size());
+	put16(key + 6, fileID); // the low half; the fixture's IDs are small
+	put16(key + 12, name.size());
+	for (size_t letter = 0; letter < name.size(); ++letter)
+		put16(key + 14 + 2 * letter, name[letter]);
+	uint8_t* record = key + 14 + 2 * name.size();
+	put16(record + 2, kHFSPlusAttrInlineData);
+	put16(record + 12, recordedSize >> 16);
+	put16(record + 14, recordedSize);
+	std::copy(value.begin(), value.end(), record + 16);
+	put16(leaf + PlusBlockSize - 2, sizeof(descriptor));
+	put16(leaf + PlusBlockSize - 4, record + 16 + value.size() - leaf);
+}
+
+// decmpfs replaces the file's data fork with a com.apple.decmpfs attribute, and resourceData its resource fork.
+Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanion = false, bool compressed = false,
+	const Bytes& decmpfs = {}, const Bytes& resourceData = {}, uint32_t recordedSize = 0)
+{
+	if (!resourceData.empty())
+		resourceSize = resourceData.size();
 	constexpr unsigned allocationBlock = 1;
 	constexpr unsigned overflowBlock = 2;
 	constexpr unsigned catalogBlock = 3;
@@ -266,7 +302,8 @@ Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanio
 	constexpr unsigned resourceBlock = 6;
 	const unsigned resourceBlocks = (resourceSize + PlusBlockSize - 1) / PlusBlockSize;
 	const unsigned companionBlock = resourceBlock + resourceBlocks;
-	const unsigned firstFreeBlock = companionBlock + hasCompanion;
+	const unsigned attributesBlock = companionBlock + hasCompanion;
+	const unsigned firstFreeBlock = attributesBlock + (decmpfs.empty() ? 0 : 2);
 	const unsigned blocks = firstFreeBlock + 10;
 	const unsigned records = hasCompanion ? 6 : 4;
 	Bytes data(blocks * PlusBlockSize);
@@ -293,6 +330,12 @@ Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanio
 	volume.allocationFile = fork(PlusBlockSize, allocationBlock, 1);
 	volume.extentsFile = fork(PlusBlockSize, overflowBlock, 1);
 	volume.catalogFile = fork(PlusBlockSize * 2, catalogBlock, 2);
+	if (!decmpfs.empty())
+	{
+		volume.attributesFile = fork(PlusBlockSize * 2, attributesBlock, 2);
+		putDecmpfsTree(data.data() + attributesBlock * PlusBlockSize, kHFSFirstUserCatalogNodeID, decmpfs,
+			recordedSize ? recordedSize : decmpfs.size());
+	}
 	memcpy(data.data() + MDBOffset, &volume, sizeof(volume));
 	memcpy(data.data() + data.size() - MDBOffset, &volume, sizeof(volume));
 	for (unsigned block = 0; block < blocks; ++block)
@@ -360,8 +403,11 @@ Bytes makeHFSPlus(bool hfsx = false, uint32_t resourceSize = 0, bool hasCompanio
 		file.resourceFork = fork(resourceSize, resourceBlock, resourceBlocks);
 		std::fill_n(data.begin() + resourceBlock * PlusBlockSize, resourceSize, 'P');
 	}
-	if (compressed)
+	if (compressed || !decmpfs.empty())
 		file.permissions.ownerFlags |= HFS_PERM_OFLAG_COMPRESSED;
+	if (!decmpfs.empty())
+		file.dataFork = {};
+	std::copy(resourceData.begin(), resourceData.end(), data.begin() + resourceBlock * PlusBlockSize);
 	record(kHFSRootFolderID, "Inner.txt", &file, sizeof(file));
 	thread(kHFSFirstUserCatalogNodeID, kHFSRootFolderID, "Inner.txt", RecordType::kHFSPlusFileThreadRecord);
 	if (hasCompanion)
@@ -575,6 +621,127 @@ void verifyHFSPlusResourceForks()
 		"decmpfs backing fork does not get a companion");
 }
 
+Bytes decmpfsValue(uint32_t type, uint64_t size, const Bytes& content = {})
+{
+	Bytes value = {'f', 'p', 'm', 'c'};
+	for (int i = 0; i < 4; ++i)
+		value.push_back(type >> (8 * i));
+	for (int i = 0; i < 8; ++i)
+		value.push_back(size >> (8 * i));
+	value.insert(value.end(), content.begin(), content.end());
+	return value;
+}
+
+Bytes deflated(const std::string& content)
+{
+	uLongf length = compressBound(content.size());
+	Bytes out(length);
+	check(compress2(out.data(), &length, reinterpret_cast<const Bytef*>(content.data()), content.size(), 6) == Z_OK,
+		"cannot compress");
+	out.resize(length);
+	return out;
+}
+
+// A resource fork holding the cmpf resource 0xffff: a table of one block, in front of that block.
+Bytes compressionResource(uint32_t entries, const Bytes& block, uint32_t recordedLength = 0)
+{
+	Bytes table(4 + 2 * 8);
+	const uint32_t values[] = {entries, uint32_t(table.size()),
+		recordedLength ? recordedLength : uint32_t(block.size()), 0, 0};
+	for (size_t i = 0; i < table.size(); ++i)
+		table[i] = values[i / 4] >> (8 * (i % 4));
+	table.insert(table.end(), block.begin(), block.end());
+	const uint32_t dataOffset = 16, mapOffset = dataOffset + 4 + table.size();
+	Bytes fork(mapOffset + 26 + 2 + 8 + 10);
+	const auto put32 = [&](size_t at, uint32_t value) {
+		put16(&fork[at], value >> 16);
+		put16(&fork[at + 2], value);
+	};
+	put32(0, dataOffset);
+	put32(4, mapOffset);
+	put32(dataOffset, table.size());
+	std::copy(table.begin(), table.end(), fork.begin() + dataOffset + 4);
+	put16(&fork[mapOffset + 24], 26); // the list follows the map header
+	const size_t item = mapOffset + 28;
+	put32(item, 0x636d7066);
+	put16(&fork[item + 6], 8); // the pointers follow the one item
+	put16(&fork[item + 8], 0xffff);
+	return fork;
+}
+
+// What a damaged compressed file gives when it is opened and read; size is the one recorded in its attribute.
+Bytes readCompressed(const Bytes& attribute, const Bytes& resource = {}, uint32_t recordedSize = 0, uint64_t offset = 0)
+{
+	const TempImage temporary(makeHFSPlus(false, 0, false, false, attribute, resource, recordedSize));
+	DiskImage image;
+	openDiskImage(temporary.path(), image);
+	check(image.openVolume()->listDirectory("/").count("Inner.txt") == 1, "listing beside a compressed file");
+	return read(image.openVolume()->openFile("/Inner.txt"), 64, offset);
+}
+
+void verifyCompressedFiles()
+{
+	const std::string text = "compressed";
+	const Bytes block = deflated(text);
+	check(readCompressed(decmpfsValue(1, text.size(), bytes(text))) == bytes(text), "inline data");
+	check(readCompressed(decmpfsValue(3, text.size(), block)) == bytes(text), "inline zlib data");
+	check(readCompressed(decmpfsValue(4, text.size()), compressionResource(1, block)) == bytes(text),
+		"zlib data in the resource fork");
+
+	const auto damaged = [](const char* what, const Bytes& attribute, const Bytes& resource = {},
+			uint32_t recordedSize = 0, uint64_t offset = 0) {
+		const TempImage temporary(makeHFSPlus(false, 0, false, false, attribute, resource, recordedSize));
+		DiskImage image;
+		openDiskImage(temporary.path(), image);
+		const auto volume = image.openVolume();
+		// Outside expectError: the listing has to work, only the file fails.
+		check(volume->listDirectory("/").count("Inner.txt") == 1, "listing beside a damaged file");
+		expectError<io_error>([&] { read(volume->openFile("/Inner.txt"), 64, offset); }, what);
+	};
+
+	// A block which starts with 0x0F or 0xFF is stored as it is.
+	for (const uint8_t marker : {0x0f, 0xff})
+	{
+		Bytes stored = {marker, 'a', 'b', 'c'};
+		check(readCompressed(decmpfsValue(4, 3), compressionResource(1, stored)) == bytes("abc"), "stored block");
+		damaged("stored block of 4 GB", decmpfsValue(4, 100), compressionResource(1, stored, 0xffffffff));
+		damaged("block past its resource", decmpfsValue(4, 3), compressionResource(1, stored, 1000));
+		stored.resize(1 + 65536, 'y');
+		const Bytes full = readCompressed(decmpfsValue(4, 65536), compressionResource(1, stored), 0, 65000);
+		check(full == Bytes(64, 'y'), "full stored block");
+		stored.resize(70001, 'y');
+		damaged("block larger than a run", decmpfsValue(4, 100), compressionResource(1, stored));
+	}
+	damaged("inline size past the attribute", decmpfsValue(1, 100000, bytes(text)));
+	// The first block is whole, so only a read behind it needs the table entries which are not there.
+	const Bytes whole = deflated(std::string(65536, 'x'));
+	damaged("inline zlib size past one block", decmpfsValue(3, 200000, whole), {}, 0, 196608);
+	damaged("size past the compression map", decmpfsValue(4, 200000), compressionResource(1, whole), 0, 196608);
+	damaged("count which wraps the map size", decmpfsValue(4, text.size()), compressionResource(0xffffffff, block));
+	damaged("preset dictionary", decmpfsValue(3, 100, {0x78, 0xbb, 0, 0, 0, 1, 0, 0}));
+	damaged("attribute longer than its node", decmpfsValue(1, 10, bytes(text)), {}, 0x10000);
+
+	// A negative count must not reach the reader underneath as a large one.
+	uint8_t small[16];
+	const auto memory = std::make_shared<MemoryReader>(Bytes(100, 'm'));
+	check(SubReader(memory, 0, 100).read(small, -1, 0) == 0, "negative count in a partial reader");
+	const Bytes plus = makeHFSPlus();
+	HFSVolume hfs(std::make_shared<MemoryReader>(plus.data(), plus.size()));
+	HFSPlusForkData layout{};
+	layout.logicalSize = htobe64(PlusBlockSize);
+	layout.extents[0] = {htobe32(5), htobe32(1)};
+	check(HFSFork(&hfs, layout).read(small, -1, 1) == 0, "negative count in a fork");
+
+	// Reads which the cache in front of a file does not make.
+	const auto reader = [&](uint64_t size) {
+		return std::make_shared<HFSZlibReader>(std::make_shared<MemoryReader>(block.data(), block.size()), size, true);
+	};
+	uint8_t buffer[64];
+	check(reader(10)->read(buffer, sizeof(buffer), 11) == 0, "read past the end");
+	check(reader(10)->read(buffer, sizeof(buffer), uint64_t(3) << 30) == 0, "read far past the end");
+	expectError<io_error>([&] { reader(100)->read(buffer, sizeof(buffer), 50); }, "stream ends before the offset");
+}
+
 void verifyInvalidImages(const Bytes& source, const Bytes& fragmented)
 {
 	const auto open = [](const Bytes& data) {
@@ -636,6 +803,7 @@ int main(int argc, char** argv)
 		verifyHFSPlusResourceForks();
 		verifyContainer(makeAPM(raw, plus), "Apple_partition_scheme");
 		verifyInvalidImages(raw, fragmented);
+		verifyCompressedFiles();
 	}
 	catch (const std::exception& error)
 	{
