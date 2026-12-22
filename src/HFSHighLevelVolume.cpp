@@ -95,7 +95,15 @@ void HFSHighLevelVolume::hfs_nativeToStat_decmpfs(const HFSPlusCatalogFileOrFold
 		decmpfs_disk_header* hdr;
 		std::vector<uint8_t> xattrData;
 
-		hdr = get_decmpfs(be(ff.file.fileID), xattrData);
+		try
+		{
+			hdr = get_decmpfs(be(ff.file.fileID), xattrData);
+		}
+		catch (const io_error&)
+		{
+			// A damaged attribute fails when the file is opened, not the listing of its directory.
+			return;
+		}
 
 		if (hdr != nullptr)
 			stat->st_size = hdr->uncompressed_size;
@@ -150,6 +158,8 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 		switch (DecmpfsCompressionType(hdr->compression_type))
 		{
 			case DecmpfsCompressionType::UncompressedInline:
+				if (hdr->uncompressed_size > holder.size() - 16)
+					throw io_error("Inline file data ends early");
 				file.reset(new MemoryReader(hdr->attr_bytes, hdr->uncompressed_size));
 				break;
 			case DecmpfsCompressionType::CompressedInline:

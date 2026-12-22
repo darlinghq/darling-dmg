@@ -11,6 +11,9 @@ static const unsigned int RUN_LENGTH = 64*1024;
 // Compressed data is read from the parent reader in pieces of this size
 static const uint32_t INPUT_BUFFER_SIZE = 64*1024;
 
+// Enough for a file of 64 GB; the count comes from the image and sizes an allocation
+static const uint32_t MAX_RUNS = 1024*1024;
+
 HFSZlibReader::HFSZlibReader(std::shared_ptr<Reader> parent, uint64_t uncompressedSize, bool singleRun)
 : m_reader(parent), m_uncompressedSize(uncompressedSize)
 {
@@ -23,15 +26,17 @@ HFSZlibReader::HFSZlibReader(std::shared_ptr<Reader> parent, uint64_t uncompress
 	if (!singleRun)
 	{
 		uint32_t numEntries;
-		std::unique_ptr<uint32_t[]> entries;
-		
+
 		if (m_reader->read(&numEntries, sizeof(numEntries), 0) != sizeof(numEntries))
 			throw io_error("Short read of compression map");
 		
 		numEntries = le(numEntries);
-		entries.reset(new uint32_t[(numEntries+1) * 2]);
+		// Every 64 KB of the file is looked up in this table, so it has to cover the whole size.
+		if (numEntries > MAX_RUNS || uncompressedSize > uint64_t(numEntries) * RUN_LENGTH)
+			throw io_error("Compression map does not match the file size");
+		std::vector<uint32_t> entries((numEntries+1) * 2);
 		
-		if (m_reader->read(entries.get(), sizeof(uint32_t) * 2 * (numEntries+1), sizeof(numEntries)) != sizeof(uint32_t) * 2 * (numEntries+1))
+		if (m_reader->read(entries.data(), sizeof(uint32_t) * entries.size(), sizeof(numEntries)) != int32_t(sizeof(uint32_t) * entries.size()))
 			throw io_error("Short read of compression map entries");
 		
 		for (size_t i = 0; i < numEntries+1; i++)
@@ -42,6 +47,9 @@ HFSZlibReader::HFSZlibReader(std::shared_ptr<Reader> parent, uint64_t uncompress
 		// This branch is only used for zlib data stored within extended attributes.
 		// In this case, the reader here is a MemoryReader with a small amount of data,
 		// thus it is OK to cast the length to uint32_t.
+		// It is a single run, so it holds at most one run's worth of the file.
+		if (uncompressedSize > RUN_LENGTH)
+			throw io_error("Inline compressed data for more than one run");
 		m_offsets.push_back(std::pair<uint32_t,uint32_t>(0, m_reader->length()));
 	}
 	
@@ -107,6 +115,11 @@ const uint8_t* HFSZlibReader::compressedInput(int runIndex, uint32_t& available)
 
 int32_t HFSZlibReader::readRun(int runIndex, void* buf, int32_t count, uint64_t offset)
 {
+	// The table comes from the image. A block is at most one run, stored or deflated, and lies inside the data.
+	const uint64_t runStart = m_offsets[runIndex].first, runLength = m_offsets[runIndex].second;
+	if (runLength > compressBound(RUN_LENGTH) || runStart + runLength > m_reader->length())
+		throw io_error("Compressed block outside its data");
+
 	// We're in a different run or we're skipping back in the run, so we can't resume anything
 	if (runIndex != m_lastRun || offset < m_lastEnd)
 	{
@@ -125,7 +138,8 @@ int32_t HFSZlibReader::readRun(int runIndex, void* buf, int32_t count, uint64_t 
 		while (m_lastEnd < offset)
 		{
 			int thistime = std::min<uint64_t>(sizeof(waste), offset - m_lastEnd);
-			readRun(runIndex, waste, thistime, m_lastEnd);
+			if (readRun(runIndex, waste, thistime, m_lastEnd) <= 0)
+				throw io_error("Compressed data ends early");
 		}
 	}
 	
@@ -149,7 +163,7 @@ int32_t HFSZlibReader::readRun(int runIndex, void* buf, int32_t count, uint64_t 
 			if (!m_lastUncompressed)
 				m_inputPos++;
 			
-			count = std::min<int32_t>(count, m_offsets[runIndex].second - offset - 1);
+			count = std::min<uint64_t>(count, runLength > offset + 1 ? runLength - offset - 1 : 0);
 			int32_t read = m_reader->read(buf, count, m_inputPos + m_offsets[runIndex].first);
 			m_inputPos += read;
 			
@@ -166,7 +180,8 @@ int32_t HFSZlibReader::readRun(int runIndex, void* buf, int32_t count, uint64_t 
 		
 		status = inflate(&m_strm, Z_SYNC_FLUSH);
 		
-		if (status < 0)
+		// A preset dictionary is never supplied, so asking for one again would loop.
+		if (status < 0 || status == Z_NEED_DICT)
 			throw io_error("Inflate error");
 		
 		done += thistime - m_strm.avail_out;
@@ -187,8 +202,10 @@ int32_t HFSZlibReader::read(void* buf, int32_t count, uint64_t offset)
 {
 	int32_t done = 0;
 	
-	if (offset+count > m_uncompressedSize)
-		count = m_uncompressedSize - offset;
+	// Compare before subtracting: past the end, the difference would turn into a large count.
+	if (count <= 0 || offset >= m_uncompressedSize)
+		return 0;
+	count = std::min<uint64_t>(count, m_uncompressedSize - offset);
 	
 	while (done < count)
 	{
