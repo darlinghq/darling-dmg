@@ -96,6 +96,9 @@ void GPTDisk::loadPartitions(std::shared_ptr<Reader> table)
 	}
 
 	rd = table->read(part, sizeof(part), offset);
+	// a short table is legitimate, its whole entries are used
+	if (rd < 0)
+		throw io_error("Cannot read the GPT partition table");
 
 	for (int i = 0; i < rd / sizeof(GPTPartition); i++)
 	{
@@ -115,6 +118,8 @@ void GPTDisk::loadPartitions(std::shared_ptr<Reader> table)
 			p.type = "Apple_Free";
 		else if (typeGUID == GUID_HFSPLUS)
 			p.type = "Apple_HFS";
+		else if (typeGUID == GUID_APFS)
+			p.type = "Apple_APFS";
 		else
 			p.type = typeGUID;
 

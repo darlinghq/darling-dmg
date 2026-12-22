@@ -92,6 +92,8 @@ void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 			else if (GPTDisk::isGPTDisk(rm1))
 			{
 				r1 = readerForKolyBlock(1);
+				if (!r1)
+					throw io_error("Missing GPT partition table");
 				pdisk = new GPTDisk(rm1, r1);
 			}
 			else
