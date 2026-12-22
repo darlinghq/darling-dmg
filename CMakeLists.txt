@@ -92,6 +92,12 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DMGPartitionNamesTest dmg)
 	add_test(NAME DMGPartitionNamesTest COMMAND DMGPartitionNamesTest)
 
+	add_executable(GPTSectorSizesTest test/test-gpt-sector-sizes.cpp)
+	target_include_directories(GPTSectorSizesTest PRIVATE src)
+	target_link_libraries(GPTSectorSizesTest dmg)
+	add_test(NAME GPTSectorSizesTest COMMAND GPTSectorSizesTest
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
 	add_executable(DMGRunTableTest test/test-dmg-run-table.cpp)
 	target_include_directories(DMGRunTableTest PRIVATE src)
 	target_link_libraries(DMGRunTableTest dmg)
