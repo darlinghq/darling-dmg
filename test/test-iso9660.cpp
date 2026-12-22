@@ -52,6 +52,8 @@ void directory(Bytes& image, uint32_t block, const std::vector<string>& records,
 	for (const string& r : records)
 		data += r;
 	CHECK(data.size() <= Sector);
+	// A directory written again keeps nothing of the longer records it had before.
+	data.resize(Sector);
 	put(image, block * Sector, data);
 }
 
