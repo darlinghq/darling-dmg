@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,7 +37,8 @@ void putRecord(uint8_t* node, const std::u16string& name, const std::vector<uint
 }
 
 // An index node above one leaf, so that the lookup compares the name. The leaf
-// holds the attribute, with the value "v".
+// holds the attribute, with the value "v". Without a name, the root node is past
+// the end of the tree, so that any search of it throws.
 std::vector<uint8_t> makeTree(const std::u16string& name)
 {
 	std::vector<uint8_t> tree(3 * NodeSize);
@@ -45,7 +47,7 @@ std::vector<uint8_t> makeTree(const std::u16string& name)
 	uint8_t* header = &tree[sizeof(BTNodeDescriptor)];
 	put16(header + offsetof(BTHeaderRec, treeDepth), 2);
 	put16(header + offsetof(BTHeaderRec, nodeSize), NodeSize);
-	put32(header + offsetof(BTHeaderRec, rootNode), 1);
+	put32(header + offsetof(BTHeaderRec, rootNode), name.empty() ? 3 : 1);
 
 	std::vector<uint8_t> child(4), value(18);
 	put32(child.data(), 2);
@@ -72,35 +74,43 @@ std::string repeat(const char* text, size_t count)
 int main(int argc, char** argv)
 {
 	int failures = 0, run = 0;
-	// Looks the name up in a tree which stores the given one
-	const auto check = [&](const std::string& caseName, const std::u16string& stored, const std::string& name, bool there) {
+	// Looks the name up in a tree which stores it. A name which is too long for a key has
+	// nothing stored and must be rejected before the tree is searched: ICU does the writes
+	// past the key, so only this shows them to a build whose ICU has no sanitizer.
+	const auto check = [&](const std::string& caseName, const std::string& name, const std::u16string& stored) {
 		if (argc > 1 && caseName != argv[1])
 			return;
 		++run;
 		CacheZone zone(16);
 		HFSAttributeBTree tree(std::make_shared<MemoryFork>(makeTree(stored)), &zone);
 		std::vector<uint8_t> value;
-		const bool found = tree.getattr(File, name, value);
-		const bool ok = found == there && (!found || value == std::vector<uint8_t>{'v'});
-		std::fprintf(stderr, "%s %s: %s\n", ok ? "ok  " : "FAIL", caseName.c_str(), found ? "found" : "no such attribute");
+		bool ok;
+		try
+		{
+			const bool found = tree.getattr(File, name, value);
+			ok = found != stored.empty() && (!found || value == std::vector<uint8_t>{'v'});
+			std::fprintf(stderr, "%s %s: %s\n", ok ? "ok  " : "FAIL", caseName.c_str(), found ? "found" : "no such attribute");
+		}
+		catch (const std::exception& error)
+		{
+			ok = false;
+			std::fprintf(stderr, "FAIL %s: %s\n", caseName.c_str(), error.what());
+		}
 		failures += !ok;
 	};
 
-	// The names which are too long are stored as well: a lookup which goes on to the tree finds
-	// them, with or without a sanitizer, as ICU does the writes past the key
 	// U+00E9 is two bytes of UTF-8 and one unit; U+1F600 is four bytes and two units
-	const std::u16string longest(127, u'a');
-	check("units-127", longest, repeat("a", 127), true);
-	check("units-128", std::u16string(128, u'a'), repeat("a", 128), false);
-	check("units-254", std::u16string(254, u'a'), repeat("a", 254), false);
-	check("units-300", std::u16string(300, u'a'), repeat("a", 300), false);
-	check("two-byte-127", std::u16string(127, u'\u00e9'), repeat("\u00e9", 127), true);
-	check("two-byte-128", std::u16string(128, u'\u00e9'), repeat("\u00e9", 128), false);
+	check("units-127", repeat("a", 127), std::u16string(127, u'a'));
+	check("units-128", repeat("a", 128), u"");
+	check("units-254", repeat("a", 254), u"");
+	check("units-300", repeat("a", 300), u"");
+	check("two-byte-127", repeat("\u00e9", 127), std::u16string(127, u'\u00e9'));
+	check("two-byte-128", repeat("\u00e9", 128), u"");
 	std::u16string pairs;
 	for (int i = 0; i < 63; i++)
 		pairs += u"\U0001F600";
-	check("surrogates-127", pairs + u"a", repeat("\U0001F600", 63) + "a", true);
-	check("surrogates-128", pairs + u"\U0001F600", repeat("\U0001F600", 64), false);
+	check("surrogates-127", repeat("\U0001F600", 63) + "a", pairs + u"a");
+	check("surrogates-128", repeat("\U0001F600", 64), u"");
 
 	return failures || !run ? 1 : 0;
 }
