@@ -149,6 +149,9 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(FuseErrorsTest -lfuse dmg)
 	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
 
+	add_executable(StatXlateTest test/test-stat-xlate.cpp)
+	add_test(NAME StatXlateTest COMMAND StatXlateTest)
+
 	add_executable(CachedReaderTest test/test-cached-reader.cpp)
 	target_include_directories(CachedReaderTest PRIVATE src)
 	target_link_libraries(CachedReaderTest dmg)
