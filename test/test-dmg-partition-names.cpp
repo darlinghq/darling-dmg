@@ -6,6 +6,7 @@
  * Each blkx name is a "Name (Type : N)" string.
  */
 #include "DMGDisk.h"
+#include "GPTDisk.h"
 #include "DiskImage.h"
 #include "exceptions.h"
 #include "MemoryReader.h"
@@ -124,6 +125,49 @@ static int check(const char* what, const std::string& nameKeys, const char* name
 	return 0;
 }
 
+class FailingReader : public Reader
+{
+public:
+	int32_t read(void*, int32_t, uint64_t) override { return -1; }
+	uint64_t length() override { return 128 * sizeof(GPTPartition); }
+};
+
+static std::shared_ptr<Reader> protectiveMBR()
+{
+	ProtectiveMBR mbr = {};
+	mbr.partitions[0].type = MPT_GPT_FAKE_TYPE;
+	mbr.signature = MBR_SIGNATURE;
+	return std::make_shared<MemoryReader>(reinterpret_cast<const uint8_t*>(&mbr), sizeof(mbr));
+}
+
+static int checkPartitionTableReads()
+{
+	int failures = 0;
+
+	// a table that ends inside its second entry holds one partition
+	std::vector<uint8_t> table(sizeof(GPTPartition) + 50, 0);
+	GPTDisk shortTable(protectiveMBR(), std::make_shared<MemoryReader>(table));
+	if (shortTable.partitions().size() != 1)
+	{
+		fprintf(stderr, "FAIL short GPT table: %zu partitions\n", shortTable.partitions().size());
+		failures++;
+	}
+	else
+		printf("ok short GPT table\n");
+
+	try
+	{
+		GPTDisk disk(protectiveMBR(), std::make_shared<FailingReader>());
+		fprintf(stderr, "FAIL unreadable GPT table: %zu partitions\n", disk.partitions().size());
+		failures++;
+	}
+	catch (const io_error&)
+	{
+		printf("ok unreadable GPT table is an I/O error\n");
+	}
+	return failures;
+}
+
 int main()
 {
 	int failures = 0;
@@ -151,6 +195,8 @@ int main()
 	}
 	else
 		printf("ok untyped partition without a known filesystem\n");
+
+	failures += checkPartitionTableReads();
 
 	return failures ? 1 : 0;
 }
