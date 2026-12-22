@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A UDIF block table as hdiutil writes it (base64 wrapped and indented with tabs, longer than 1 KB) has to be
-// decoded in full (darlinghq/darling#960).
+// decoded in full (darlinghq/darling#960), and a run type which cannot be read has to be named.
 
 #include "DMGDisk.h"
 #include "MemoryReader.h"
 #include "be.h"
+#include "exceptions.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -132,6 +132,26 @@ void wholeTable()
 	check(partition->read(all.data(), all.size(), 0) == int32_t(all.size()) && all == image.data,
 		"content of all runs");
 }
+
+// The runs before the unsupported one stay readable; the message says what is missing.
+void unsupportedRun(uint32_t type, const std::string& message)
+{
+	const Image image({Run{uint32_t(RunType::Raw), 8}, Run{type, 8}});
+	DMGDisk disk(image.reader());
+	const auto partition = disk.readerForPartition(0);
+	Bytes first(8 * SectorSize);
+	check(partition->read(first.data(), first.size(), 0) == int32_t(first.size()) &&
+		std::equal(first.begin(), first.end(), image.data.begin()), "the run before " + message);
+	try
+	{
+		partition->read(first.data(), SectorSize, 8 * SectorSize);
+		check(false, "no error for " + message);
+	}
+	catch (const io_error& error)
+	{
+		check(error.what() == message, std::string("message \"") + error.what() + "\"");
+	}
+}
 }
 
 int main()
@@ -139,6 +159,8 @@ int main()
 	try
 	{
 		wholeTable();
+		unsupportedRun(0x80000008, "LZMA is not yet supported (run type 0x80000008)");
+		unsupportedRun(0x80000009, "Unsupported run type 0x80000009");
 	}
 	catch (const std::exception& error)
 	{
