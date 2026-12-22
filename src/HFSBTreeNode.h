@@ -139,15 +139,15 @@ public:
 	public:
 		typedef typename std::iterator<std::random_access_iterator_tag, KeyType>::difference_type difference_type;
 
-		RecordIterator() : m_node(nullptr), m_index(0)
+		RecordIterator() : m_node(nullptr), m_index(0), m_fixedKeys(false)
 		{
 		}
 		
-		RecordIterator(const RecordIterator& that) : m_node(that.m_node), m_index(that.m_index)
+		RecordIterator(const RecordIterator& that) : m_node(that.m_node), m_index(that.m_index), m_fixedKeys(that.m_fixedKeys)
 		{
 		}
 		
-		RecordIterator(const HFSBTreeNode* node, int index) : m_node(node), m_index(index)
+		RecordIterator(const HFSBTreeNode* node, int index, bool fixedKeys) : m_node(node), m_index(index), m_fixedKeys(fixedKeys)
 		{
 		}
 		
@@ -155,12 +155,13 @@ public:
 		{
 			m_node = that.m_node;
 			m_index = that.m_index;
+			m_fixedKeys = that.m_fixedKeys;
 			return *this;
 		}
 		
 		KeyType* operator*()
 		{
-			return m_node->getRecordKey<KeyType>(m_index);
+			return m_fixedKeys ? m_node->getFixedKey<KeyType>(m_index) : m_node->getRecordKey<KeyType>(m_index);
 		}
 		RecordIterator& operator++()
 		{
@@ -205,16 +206,18 @@ public:
 	private:
 		const HFSBTreeNode* m_node;
 		int m_index;
+		bool m_fixedKeys;
 	};
 
-	template <typename KeyType> RecordIterator<KeyType> begin() const
+	// fixedKeys: the caller reads no key past its fixed fields, see getFixedKey()
+	template <typename KeyType> RecordIterator<KeyType> begin(bool fixedKeys = false) const
 	{
-		return RecordIterator<KeyType>(this, 0);
+		return RecordIterator<KeyType>(this, 0, fixedKeys);
 	}
 
-	template <typename KeyType> RecordIterator<KeyType> end() const
+	template <typename KeyType> RecordIterator<KeyType> end(bool fixedKeys = false) const
 	{
-		return RecordIterator<KeyType>(this, recordCount());
+		return RecordIterator<KeyType>(this, recordCount(), fixedKeys);
 	}
 	
 private:

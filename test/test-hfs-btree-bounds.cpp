@@ -362,6 +362,19 @@ int main(int argc, char** argv)
 		extents(tree);
 	}, true, nullptr);
 
+	check("extent-other-file-index", [] {
+		// the search compares the damaged key and goes down through the record before it
+		Bytes index(16);
+		put16(&index[0], 10);
+		put32(&index[4], 3);
+		put32(&index[12], 2); // the child
+		Bytes tree = oneRecord(index, 14, true);
+		addRecord(tree, damagedRecord(4), 100);
+		const Bytes leaf = oneRecord(extentRecord());
+		std::copy(leaf.begin() + NodeSize, leaf.begin() + 2 * NodeSize, tree.begin() + 2 * NodeSize);
+		extents(tree);
+	}, true, nullptr);
+
 	// index keys so close to the end that the comparators read their number past the node.
 	// The extents comparator looks at the fork type first, so its key starts earlier.
 	check("catalog-key-at-end", [] { catalog(oneRecord(Bytes(2), 508, true)); }, false, "BTree record outside its node");
