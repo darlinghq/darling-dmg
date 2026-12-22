@@ -456,6 +456,23 @@ void testUnreadablePartition()
 	CHECK(!"the image opened");
 }
 
+// A volume which is there but cannot be read says why, also when it is in a partition.
+void testUnsupportedInPartition()
+{
+	Bytes blocks = plainISO();
+	put(blocks, 16 * Sector + 128, both16(512));
+	try
+	{
+		Opened disc(udif(blocks));
+	}
+	catch (const function_not_implemented_error& error)
+	{
+		CHECK(string(error.what()) == "Unsupported ISO 9660 logical block size");
+		return;
+	}
+	CHECK(!"the image opened");
+}
+
 // Opening the image, listing "/" and reading the path must fail with Error.
 template <typename Error = io_error>
 void bad(const Bytes& image, const string& name, const string& path = "/x")
@@ -606,6 +623,7 @@ int main(int argc, char** argv)
 		testManyEmptyDirectories();
 		testFarLocations();
 		testUnreadablePartition();
+		testUnsupportedInPartition();
 	}
 	catch (const std::exception& error)
 	{
