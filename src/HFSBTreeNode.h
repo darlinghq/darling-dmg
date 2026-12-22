@@ -3,6 +3,7 @@
 #include "hfsplus.h"
 #include "be.h"
 #include <iostream>
+#include <cstring>
 #include <vector>
 #include <memory>
 #include <stdexcept>
@@ -92,10 +93,22 @@ public:
 	
 	template<typename DataType> DataType* getRecordData(uint16_t recordIndex) const
 	{
-		uint16_t* keyLength = getRecordKey<uint16_t>(recordIndex);
-		char* keyPtr = reinterpret_cast<char*>(keyLength);
+		char* keyPtr = getRecordKey<char>(recordIndex);
+		uint16_t keyLength;
+
+		// A record of a damaged tree can start at an odd offset
+		memcpy(&keyLength, keyPtr, sizeof(keyLength));
 		
-		return reinterpret_cast<DataType*>(keyPtr + be(*keyLength) + sizeof(uint16_t));
+		return reinterpret_cast<DataType*>(keyPtr + be(keyLength) + sizeof(uint16_t));
+	}
+	
+	// The data of an index record. HFS+ aligns it to two bytes only.
+	uint32_t getChildNodeIndex(uint16_t recordIndex) const
+	{
+		uint32_t child;
+
+		memcpy(&child, getRecordData<char>(recordIndex), sizeof(child));
+		return be(child);
 	}
 
 	template <typename KeyType> class RecordIterator : public std::iterator<std::random_access_iterator_tag, KeyType>
