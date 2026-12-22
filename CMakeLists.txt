@@ -124,6 +124,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(FuseErrorsTest -lfuse dmg)
 	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
 
+	add_executable(CachedReaderTest test/test-cached-reader.cpp)
+	target_include_directories(CachedReaderTest PRIVATE src)
+	target_link_libraries(CachedReaderTest dmg)
+	add_test(NAME CachedReaderTest COMMAND CachedReaderTest)
+
 	if (APFS_FUSE_SOURCE_DIR)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
 		target_include_directories(ReadPathTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
