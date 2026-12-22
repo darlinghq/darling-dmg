@@ -418,12 +418,12 @@ void HFSCatalogBTree::dumpTree(int nodeIndex, int depth) const
 				keyName.toUTF8String(str);
 	
 				// recurse down
-				const uint32_t childIndex = node.getChildNodeIndex(i);
+				uint32_t* childIndex = node.getRecordData<uint32_t>(i);
 #ifdef DEBUG
-				printf("Index Node(%4d,%4zd) %s %s(%d) ->child %d\n", nodeIndex, i, std::string(depth, ' ').c_str(), str.c_str(), be(key->parentID), childIndex);
+				printf("Index Node(%4d,%4zd) %s %s(%d) ->child %d\n", nodeIndex, i, std::string(depth, ' ').c_str(), str.c_str(), be(key->parentID), be(*childIndex));
 //				std::cout << "Index node(" << nodeIndex << "): " << std::string(depth, ' ') << str << "(" << be(key->parentID) << ")\n";
 #endif
-				dumpTree(childIndex, depth+2);
+				dumpTree(be(*childIndex), depth+2);
 			}
 			
 			break;
