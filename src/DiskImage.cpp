@@ -192,11 +192,18 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 	// the file itself, unless that is a UDIF container.
 	if (!dynamic_cast<DMGDisk*>(image.partitions.get()) && openIfISO9660(image.file, image))
 		return;
-	// The volume's own signature decides, whatever the partition is called.
+	// The volume's own signature decides, whatever the partition is called. One which cannot be read holds no
+	// volume to open.
 	for (size_t i = 0; i < parts.size(); ++i)
 	{
-		if (openIfISO9660(partitionReader(image, i), image))
-			return;
+		try
+		{
+			if (openIfISO9660(partitionReader(image, i), image))
+				return;
+		}
+		catch (const std::runtime_error&)
+		{
+		}
 	}
 
 	throw function_not_implemented_error("No suitable partition found in file");

@@ -241,7 +241,10 @@ void testNames()
 	CHECK(Opened(surrogate).read("/\xef\xbf\xbd" "a\xef\xbf\xbd") == "Hello\n");
 }
 
-// A disc whose data lies past 4 GiB, without holding it: every byte there is the low byte of its sector number.
+// What LargeDisc holds at an offset: it depends on the bits above 4 GiB too, so a truncated offset shows.
+uint8_t pattern(uint64_t offset) { return offset / Sector + (offset >> 32); }
+
+// A disc whose data lies past 4 GiB, without holding it.
 class LargeDisc final : public Reader
 {
 public:
@@ -250,8 +253,10 @@ public:
 	int32_t read(void* buf, int32_t count, uint64_t offset) override
 	{
 		++reads;
+		if (offset + count > length())
+			throw std::logic_error("read past the end");
 		for (int32_t i = 0; i < count; ++i)
-			static_cast<uint8_t*>(buf)[i] = offset + i < m_head.size() ? m_head[offset + i] : (offset + i) / Sector;
+			static_cast<uint8_t*>(buf)[i] = offset + i < m_head.size() ? m_head[offset + i] : pattern(offset + i);
 		return count;
 	}
 	unsigned reads = 0;
@@ -267,15 +272,39 @@ void testLargeAndCached()
 			record("y", far, size, 0x80), record("y", far + 7, size), record("z", Data, 0)}));
 	const auto volume = openISO9660Volume(disc);
 	uint8_t byte = 0;
-	CHECK(volume->openFile("/x")->read(&byte, 1, 0) == 1 && byte == uint8_t(far + 1));
+	CHECK(volume->openFile("/x")->read(&byte, 1, 0) == 1 && byte == pattern(uint64_t(far + 1) * Sector));
 	CHECK(volume->stat("/y").st_size == off_t(size) * 2);
 	// 4.5 GiB into the file, in its second section.
-	CHECK(volume->openFile("/y")->read(&byte, 1, uint64_t(size) + (uint64_t(3) << 29)) == 1 && byte == uint8_t(far + 7 + (3 << 18)));
+	CHECK(volume->openFile("/y")->read(&byte, 1, uint64_t(size) + (uint64_t(3) << 29)) == 1 && byte == pattern(uint64_t(far + 7) * Sector + (uint64_t(3) << 29)));
 	const unsigned reads = disc->reads;
 	CHECK(volume->stat("/x").st_size == 6 && volume->listDirectory("/").size() == 3 && disc->reads == reads);
 
 	// An empty file may record a location outside the image.
 	CHECK(Opened(makeISO({record("e", 1000000, 0)})).read("/e").empty());
+}
+
+// Empty directories take room in the cache too: after enough of them it starts over and reads the root again.
+void testManyEmptyDirectories()
+{
+	constexpr uint32_t sectors = 660, count = sectors * 50;
+	Bytes image = makeISO({});
+	image.resize((Sectors + sectors) * Sector);
+	put(image, 16 * Sector + 156 + 2, both32(Sectors));
+	put(image, 16 * Sector + 156 + 10, both32(sectors * Sector));
+	for (uint32_t sector = 0; sector < sectors; ++sector)
+	{
+		string records;
+		for (uint32_t i = 0; i < 50; ++i)
+			records += record(std::to_string(10000 + sector * 50 + i), 100000 + sector * 50 + i, 0, 2);
+		put(image, (Sectors + sector) * Sector, records);
+	}
+	const auto disc = std::make_shared<LargeDisc>(image);
+	const auto volume = openISO9660Volume(disc);
+	CHECK(volume->listDirectory("/").size() == count);
+	const unsigned reads = disc->reads;
+	for (uint32_t i = 0; i < count; ++i)
+		CHECK(volume->listDirectory("/" + std::to_string(10000 + i)).empty());
+	CHECK(disc->reads > reads);
 }
 
 // Entries which share one long link target in a continuation area take far more memory than the directory.
@@ -409,6 +438,24 @@ void testContainers(const Bytes& hfs)
 	CHECK(compressed.volume().volumeName() == "TESTDISC" && compressed.read("/HELLO.TXT") == "Hello\n");
 }
 
+// A partition which cannot be read leaves the result as it was without ISO 9660.
+void testUnreadablePartition()
+{
+	Bytes image = udif(plainISO());
+	for (int i = 2; i < 40; ++i)
+		image[i] ^= 0xff;
+	try
+	{
+		Opened disc(image);
+	}
+	catch (const function_not_implemented_error& error)
+	{
+		CHECK(string(error.what()) == "No suitable partition found in file");
+		return;
+	}
+	CHECK(!"the image opened");
+}
+
 // Opening the image, listing "/" and reading the path must fail with Error.
 template <typename Error = io_error>
 void bad(const Bytes& image, const string& name, const string& path = "/x")
@@ -418,6 +465,21 @@ void bad(const Bytes& image, const string& name, const string& path = "/x")
 		disc.volume().listDirectory("/");
 		disc.read(path);
 	}, name);
+}
+
+// Continuation areas and relocated directories far past the end, also behind a compressed UDIF partition.
+void testFarLocations()
+{
+	for (const string& use : {susp("CE", both32(1572864) + both32(0) + both32(28)), susp("CL", both32(1572864)),
+			susp("CE", both32(8000000) + both32(0) + both32(28)), susp("CL", both32(8000000))})
+	{
+		const Bytes image = makeISO({record("x", Data, 6, 0, use)}, announce + px);
+		bad(udif(image), "far location in a UDIF image");
+		// The large disc is 12 GiB long, so only the second pair of blocks lies past its end.
+		if (use.find(both32(8000000)) != string::npos)
+			expect<io_error>([&] { openISO9660Volume(std::make_shared<LargeDisc>(image))->listDirectory("/"); },
+					"far location");
+	}
 }
 
 void testHostile()
@@ -541,6 +603,9 @@ int main(int argc, char** argv)
 		testLargeAndCached();
 		testHostile();
 		testSharedTargets();
+		testManyEmptyDirectories();
+		testFarLocations();
+		testUnreadablePartition();
 	}
 	catch (const std::exception& error)
 	{

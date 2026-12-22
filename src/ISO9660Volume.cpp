@@ -23,6 +23,8 @@ constexpr unsigned MaxDescriptors = 64;
 constexpr uint32_t MaxDirectorySize = 16 * 1024 * 1024;
 // What the parsed entries of one directory may occupy; also the size of the cache of parsed directories.
 constexpr size_t MaxDirectoryMemory = 32 * 1024 * 1024;
+// Charged for each cached directory besides its entries, so that empty ones count too.
+constexpr size_t DirectoryCost = 1024;
 constexpr size_t RecordHeaderSize = 33;
 constexpr unsigned MaxContinuations = 32;
 constexpr size_t MaxName = 1023, MaxLinkTarget = 4095;
@@ -35,7 +37,9 @@ uint32_t le32(const uint8_t* p) { return le16(p) | uint32_t(le16(p + 2)) << 16; 
 
 void readExact(Reader& reader, void* buffer, int32_t count, uint64_t offset)
 {
-	if (reader.read(buffer, count, offset) != count)
+	// Locations come from the image; no reader is asked for data past its end.
+	const uint64_t length = reader.length();
+	if (offset > length || uint64_t(count) > length - offset || reader.read(buffer, count, offset) != count)
 		throw io_error("Truncated ISO 9660 image");
 }
 
@@ -385,7 +389,7 @@ private:
 		const auto found = m_cache.find({extent.offset, extent.size});
 		if (found != m_cache.end())
 			return found->second;
-		size_t memory = 0;
+		size_t memory = DirectoryCost;
 		const auto entries = std::make_shared<const Entries>(readDirectory(extent, memory));
 		if (m_cached + memory > MaxDirectoryMemory)
 		{
