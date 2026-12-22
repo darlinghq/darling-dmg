@@ -91,6 +91,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DMGPartitionNamesTest dmg)
 	add_test(NAME DMGPartitionNamesTest COMMAND DMGPartitionNamesTest)
 
+	add_executable(DMGRunTableTest test/test-dmg-run-table.cpp)
+	target_include_directories(DMGRunTableTest PRIVATE src)
+	target_link_libraries(DMGRunTableTest dmg)
+	add_test(NAME DMGRunTableTest COMMAND DMGRunTableTest)
+
 	add_executable(ReadPathTest test/test-read-path.cpp)
 	target_include_directories(ReadPathTest PRIVATE src)
 	target_link_libraries(ReadPathTest dmg)
