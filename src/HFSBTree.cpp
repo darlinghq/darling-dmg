@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cstring>
 #include <set>
+#include <string>
 #include <algorithm>
 #include "HFSBTreeNode.h"
 #include "CacheZone.h"
@@ -29,6 +30,11 @@ HFSBTree::HFSBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, const char* c
 	if (m_reader->read(&m_header, sizeof(m_header), sizeof(desc0)) != sizeof(m_header))
 		throw io_error("Failed to read BTHeaderRec");
 	
+	// TN1150: a power of two from 512 to 32768, the largest one a uint16_t holds. Every node is read with this size.
+	const uint16_t nodeSize = be(m_header.nodeSize);
+	if (nodeSize < 512 || (nodeSize & (nodeSize - 1)))
+		throw io_error("Invalid BTree node size: " + std::to_string(nodeSize));
+	
 	//std::cout << "leaf records: " << be(m_header.leafRecords) << std::endl;
 	//std::cout << "node size: " << be(m_header.nodeSize) << std::endl;
 	//std::cout << "first leaf node: " << be(m_header.firstLeafNode) << std::endl;
@@ -42,7 +48,9 @@ HFSBTree::HFSBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, const char* c
 
 std::shared_ptr<HFSBTreeNode> HFSBTree::findLeafNode(const Key* indexKey, KeyComparator comp, bool wildcard)
 {
-	return traverseTree(be(m_header.rootNode), indexKey, comp, wildcard);
+	// Node numbers have 32 bits: with two or more children per index node, no tree is deeper.
+	// The treeDepth of the header is not used, so that a tree with a wrong one still reads.
+	return traverseTree(be(m_header.rootNode), indexKey, comp, wildcard, 32);
 }
 
 std::vector<std::shared_ptr<HFSBTreeNode>> HFSBTree::findLeafNodes(const Key* indexKey, KeyComparator comp)
@@ -82,7 +90,7 @@ std::vector<std::shared_ptr<HFSBTreeNode>> HFSBTree::findLeafNodes(const Key* in
 	return rv;
 }
 
-std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* indexKey, KeyComparator comp, bool wildcard)
+std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* indexKey, KeyComparator comp, bool wildcard, int levels)
 {
 	//std::cout << "Examining node " << nodeIndex << std::endl;
 	std::shared_ptr<HFSBTreeNode> nodePtr = std::make_shared<HFSBTreeNode>(m_reader, nodeIndex, be(m_header.nodeSize));
@@ -94,9 +102,15 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 		{
 			int position;
 
+			// An index node which points back to an ancestor would otherwise be followed without end
+			if (levels < 2)
+				throw io_error("BTree deeper than 32 levels");
+
 			if (wildcard)
 			{
-				auto it = std::lower_bound(node.begin<Key>(), node.end<Key>(), indexKey, [=](const Key* keyA, const Key* keyB) { // can be equal to keyB
+				// wildcard comparators look at fixed fields only, so a neighbour with a bad key
+				// length must not fail the search
+				auto it = std::lower_bound(node.begin<Key>(true), node.end<Key>(true), indexKey, [=](const Key* keyA, const Key* keyB) { // can be equal to keyB
 					return comp(keyA, keyB) < 0;
 				});
 
@@ -114,7 +128,7 @@ std::shared_ptr<HFSBTreeNode> HFSBTree::traverseTree(int nodeIndex, const Key* i
 				position = 0;
 			
 			// recurse down
-			return traverseTree(node.getChildNodeIndex(position), indexKey, comp, wildcard);
+			return traverseTree(node.getChildNodeIndex(position), indexKey, comp, wildcard, levels - 1);
 		}
 		case NodeKind::kBTLeafNode:
 		{

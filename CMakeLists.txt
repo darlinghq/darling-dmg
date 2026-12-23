@@ -113,6 +113,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(HFSBTreeAlignmentTest dmg)
 	add_test(NAME HFSBTreeAlignmentTest COMMAND HFSBTreeAlignmentTest)
 
+	add_executable(HFSBTreeBoundsTest test/test-hfs-btree-bounds.cpp)
+	target_include_directories(HFSBTreeBoundsTest PRIVATE src)
+	target_link_libraries(HFSBTreeBoundsTest dmg)
+	add_test(NAME HFSBTreeBoundsTest COMMAND HFSBTreeBoundsTest)
+
 	add_executable(ClassicHFSBTreeTest test/test-classic-hfs-btree.cpp)
 	target_include_directories(ClassicHFSBTreeTest PRIVATE src)
 	target_link_libraries(ClassicHFSBTreeTest dmg)
@@ -165,6 +170,11 @@ if (WITH_DMG_TESTS)
 	target_include_directories(CachedReaderTest PRIVATE src)
 	target_link_libraries(CachedReaderTest dmg)
 	add_test(NAME CachedReaderTest COMMAND CachedReaderTest)
+
+	add_executable(HFSAttributeNameTest test/test-hfs-attribute-name.cpp)
+	target_include_directories(HFSAttributeNameTest PRIVATE src)
+	target_link_libraries(HFSAttributeNameTest dmg)
+	add_test(NAME HFSAttributeNameTest COMMAND HFSAttributeNameTest)
 
 	if (APFS_FUSE_SOURCE_DIR)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)

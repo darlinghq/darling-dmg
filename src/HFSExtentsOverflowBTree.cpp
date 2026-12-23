@@ -24,7 +24,7 @@ void HFSExtentsOverflowBTree::findExtentsForFile(HFSCatalogNodeID cnid, bool res
 		HFSBTreeNode& leaf = *leafPtr;
 		for (int i = 0; i < leaf.recordCount(); i++)
 		{
-			HFSPlusExtentKey* recordKey = leaf.getRecordKey<HFSPlusExtentKey>(i);
+			HFSPlusExtentKey* recordKey = leaf.getFixedKey<HFSPlusExtentKey>(i);
 			HFSPlusExtentDescriptor* extents;
 
 			if (recordKey->forkType != key.forkType || recordKey->fileID != key.fileID)
@@ -41,7 +41,7 @@ void HFSExtentsOverflowBTree::findExtentsForFile(HFSCatalogNodeID cnid, bool res
 				first = false;
 			}
 
-			extents = leaf.getRecordData<HFSPlusExtentDescriptor>(i);
+			extents = leaf.getRecordData<HFSPlusExtentDescriptor>(i, 8 * sizeof(HFSPlusExtentDescriptor));
 
 			// up to 8 extent descriptors per record
 			for (int x = 0; x < 8; x++)

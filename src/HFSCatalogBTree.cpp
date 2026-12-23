@@ -4,6 +4,7 @@
 #include <unicode/unistr.h>
 #include "unichar.h"
 #include <sstream>
+#include <cstddef>
 #include <cstring>
 using icu::UnicodeString;
 static const int MAX_SYMLINKS = 50;
@@ -207,11 +208,14 @@ std::string HFSCatalogBTree::volumeName()
 	{
 		for (int i = 0; i < leafPtr->recordCount(); i++)
 		{
-			HFSPlusCatalogKey* recordKey = leafPtr->getRecordKey<HFSPlusCatalogKey>(i);
-			HFSPlusCatalogFileOrFolder* ff = leafPtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
+			HFSPlusCatalogKey* recordKey = leafPtr->getFixedKey<HFSPlusCatalogKey>(i);
+			// Test the parent first: a damaged record of another folder must not fail this one
+			if (be(recordKey->parentID) != kHFSRootParentID)
+				continue;
+			HFSPlusCatalogFileOrFolder* ff = leafPtr->getRecordData<HFSPlusCatalogFileOrFolder>(i,
+					offsetof(HFSPlusCatalogFolder, folderID) + sizeof(HFSCatalogNodeID));
 
-			if (be(recordKey->parentID) == kHFSRootParentID && be(ff->folder.recordType) == RecordType::kHFSPlusFolderRecord
-				&& be(ff->folder.folderID) == kHFSRootFolderID)
+			if (be(ff->folder.recordType) == RecordType::kHFSPlusFolderRecord && be(ff->folder.folderID) == kHFSRootFolderID)
 			{
 				return UnicharToString(recordKey->nodeName);
 			}
@@ -304,6 +308,14 @@ int HFSCatalogBTree::stat(std::string path, HFSPlusCatalogFileOrFolder* s)
 }
 extern int mustbreak;
 
+// The name is part of the key, and the key is within the node
+static void checkName(const HFSPlusCatalogKey* key)
+{
+	if (offsetof(HFSPlusCatalogKey, nodeName.string) + be(key->nodeName.length) * sizeof(unichar)
+			> sizeof(key->keyLength) + be(key->keyLength))
+		throw io_error("Catalog name longer than its key");
+}
+
 void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId(std::shared_ptr<HFSBTreeNode> leafNodePtr, HFSCatalogNodeID cnid, std::map<std::string, std::shared_ptr<HFSPlusCatalogFileOrFolder>>& map)
 {
 	appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentIdAndName(leafNodePtr, cnid, "", map);
@@ -317,8 +329,12 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 		HFSPlusCatalogFileOrFolder* ff;
 		RecordType recType;
 
+		recordKey = leafNodePtr->getFixedKey<HFSPlusCatalogKey>(i);
+		// Test the parent first: a damaged record of another folder must not fail this one
+		if (be(recordKey->parentID) != cnid)
+			continue;
 		recordKey = leafNodePtr->getRecordKey<HFSPlusCatalogKey>(i);
-		ff = leafNodePtr->getRecordData<HFSPlusCatalogFileOrFolder>(i);
+		ff = leafNodePtr->getRecordData<HFSPlusCatalogFileOrFolder>(i, sizeof(RecordType));
 
 		recType = be(ff->folder.recordType);
 		//{
@@ -333,25 +349,26 @@ void HFSCatalogBTree::appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentId
 			{
 				
 				// do NOT skip "\0\0\0\0HFS+ Private Data", we need it to get is folderID in constructor
-				if ( /* recordKey->nodeName.string[0] != 0 &&*/ be(recordKey->parentID) == cnid)
+				checkName(recordKey);
+				bool equal = name.empty();
+				if (!equal)
 				{
-					bool equal = name.empty();
-					if (!equal)
-					{
-						if (isCaseSensitive())
-							equal = EqualCase(recordKey->nodeName, name);
-						else
-							equal = EqualNoCase(recordKey->nodeName, name);
-					}
-
-					if (equal)
-					{
-						std::string name = UnicharToString(recordKey->nodeName);
-						map[name] = std::shared_ptr<HFSPlusCatalogFileOrFolder>(leafNodePtr, ff); // retain leafPtr, act as a HFSPlusCatalogFileOrFolder
-					}
+					if (isCaseSensitive())
+						equal = EqualCase(recordKey->nodeName, name);
+					else
+						equal = EqualNoCase(recordKey->nodeName, name);
 				}
-				//else
-				//	std::cerr << "CNID not matched - " << cnid << " required\n";
+
+				if (equal)
+				{
+					std::string name = UnicharToString(recordKey->nodeName);
+					// A folder record is shorter than the union, which callers copy whole
+					const size_t size = recType == RecordType::kHFSPlusFolderRecord
+							? sizeof(HFSPlusCatalogFolder) : sizeof(HFSPlusCatalogFile);
+					auto record = std::make_shared<HFSPlusCatalogFileOrFolder>();
+					memcpy(record.get(), leafNodePtr->getRecordData<char>(i, size), size);
+					map[name] = record;
+				}
 				break;
 			}
 			case RecordType::kHFSPlusFolderThreadRecord:
@@ -418,7 +435,7 @@ void HFSCatalogBTree::dumpTree(int nodeIndex, int depth) const
 				keyName.toUTF8String(str);
 	
 				// recurse down
-				uint32_t* childIndex = node.getRecordData<uint32_t>(i);
+				uint32_t* childIndex = node.getRecordData<uint32_t>(i, sizeof(uint32_t));
 #ifdef DEBUG
 				printf("Index Node(%4d,%4zd) %s %s(%d) ->child %d\n", nodeIndex, i, std::string(depth, ' ').c_str(), str.c_str(), be(key->parentID), be(*childIndex));
 //				std::cout << "Index node(" << nodeIndex << "): " << std::string(depth, ' ') << str << "(" << be(key->parentID) << ")\n";

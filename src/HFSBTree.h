@@ -37,7 +37,7 @@ public:
 	std::vector<std::shared_ptr<HFSBTreeNode>> findLeafNodes(const Key* indexKey, KeyComparator comp);
 
 protected:
-	std::shared_ptr<HFSBTreeNode> traverseTree(int nodeIndex, const Key* indexKey, KeyComparator comp, bool wildcard);
+	std::shared_ptr<HFSBTreeNode> traverseTree(int nodeIndex, const Key* indexKey, KeyComparator comp, bool wildcard, int levels);
 	void walkTree(int nodeIndex);
 protected:
 	std::shared_ptr<HFSFork> m_fork;
