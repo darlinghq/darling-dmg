@@ -12,9 +12,35 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 namespace {
+
+// What was found out about a volume that never changes. Programs ask for the same few things over and over: a process
+// that starts looks up every directory on the way to each of its libraries, and the kernel keeps no extended attributes.
+template <typename Key, typename Value>
+class LookupCache
+{
+public:
+	const Value* find(const Key& key) const
+	{
+		const auto it = m_entries.find(key);
+		return it == m_entries.end() ? nullptr : &it->second;
+	}
+
+	const Value& store(const Key& key, Value value)
+	{
+		// Starting over is good enough: what is still in use comes back with one lookup each.
+		if (m_entries.size() >= maxEntries)
+			m_entries.clear();
+		return m_entries[key] = std::move(value);
+	}
+
+private:
+	static constexpr size_t maxEntries = 100000;
+	std::unordered_map<Key, Value> m_entries;
+};
 
 class PartitionDevice final : public Device
 {
@@ -153,18 +179,16 @@ public:
 	std::vector<std::string> listXattr(const std::string& path) override
 	{
 		std::lock_guard<std::mutex> lock(m_mount->mutex);
-		std::vector<std::string> names;
-		if (!dir().ListAttributes(names, resolve(path)))
-			throw io_error("Unable to list APFS extended attributes");
-		names.erase(std::remove(names.begin(), names.end(), "com.apple.fs.symlink"), names.end());
-		return names;
+		return attributeNames(resolve(path));
 	}
 
 	std::vector<uint8_t> getXattr(const std::string& path, const std::string& name) override
 	{
 		std::lock_guard<std::mutex> lock(m_mount->mutex);
+		const auto id = resolve(path);
+		const auto& names = attributeNames(id);
 		std::vector<uint8_t> data;
-		if (name == "com.apple.fs.symlink" || !dir().GetAttribute(data, resolve(path), name.c_str()))
+		if (std::find(names.begin(), names.end(), name) == names.end() || !dir().GetAttribute(data, id, name.c_str()))
 			throw no_data_error();
 		return data;
 	}
@@ -172,20 +196,43 @@ public:
 private:
 	ApfsDir& dir() const { return *m_mount->directory; }
 
-	uint64_t resolve(const std::string& path) const
+	uint64_t resolve(const std::string& path)
 	{
 		// APFS reserves inode 2 for the volume root.
-		uint64_t id = 2;
-		for (size_t start = path.find_first_not_of('/'); start != std::string::npos;) {
-			const auto end = path.find('/', start);
-			const std::string component = path.substr(start, end - start);
-			ApfsDir::DirRec entry;
-			if (!dir().LookupName(entry, id, component.c_str()))
+		constexpr uint64_t root = 2;
+		// No file has this identifier: it stands for a name that does not exist.
+		constexpr uint64_t missing = 0;
+
+		const auto last = path.find_last_not_of('/');
+		if (last == std::string::npos)
+			return root;
+		if (const auto* known = m_ids.find(path)) {
+			if (*known == missing)
 				throw file_not_found_error(path);
-			id = entry.file_id;
-			start = end == std::string::npos ? end : path.find_first_not_of('/', end);
+			return *known;
 		}
-		return id;
+
+		// The directory first, which its other files have usually made known already
+		const auto slash = path.rfind('/', last);
+		const auto name = slash == std::string::npos ? 0 : slash + 1;
+		const auto parent = resolve(path.substr(0, name));
+		ApfsDir::DirRec entry;
+		const bool found = dir().LookupName(entry, parent, path.substr(name, last + 1 - name).c_str());
+		m_ids.store(path, found ? entry.file_id : missing);
+		if (!found)
+			throw file_not_found_error(path);
+		return entry.file_id;
+	}
+
+	const std::vector<std::string>& attributeNames(uint64_t id)
+	{
+		if (const auto* known = m_attributeNames.find(id))
+			return *known;
+		std::vector<std::string> names;
+		if (!dir().ListAttributes(names, id))
+			throw io_error("Unable to list APFS extended attributes");
+		names.erase(std::remove(names.begin(), names.end(), "com.apple.fs.symlink"), names.end());
+		return m_attributeNames.store(id, std::move(names));
 	}
 
 	ApfsDir::Inode lookupInode(uint64_t id) const
@@ -221,8 +268,10 @@ private:
 		return header.size;
 	}
 
-	struct stat statInode(uint64_t id) const
+	struct stat statInode(uint64_t id)
 	{
+		if (const auto* known = m_stats.find(id))
+			return *known;
 		const auto inode = lookupInode(id);
 		struct stat st = {};
 		st.st_ino = id;
@@ -242,10 +291,14 @@ private:
 		st.st_atime = static_cast<int64_t>(inode.access_time) / nanos;
 		st.st_mtime = static_cast<int64_t>(inode.mod_time) / nanos;
 		st.st_ctime = static_cast<int64_t>(inode.change_time) / nanos;
-		return st;
+		return m_stats.store(id, st);
 	}
 
 	std::shared_ptr<Mount> m_mount;
+	// All three are used with the mount's mutex held.
+	LookupCache<std::string, uint64_t> m_ids;
+	LookupCache<uint64_t, struct stat> m_stats;
+	LookupCache<uint64_t, std::vector<std::string>> m_attributeNames;
 };
 
 }
