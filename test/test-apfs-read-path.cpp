@@ -3,6 +3,7 @@
 
 #include "DiskImage.h"
 #include "gpt-image.h"
+#include "exceptions.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,54 @@ static int fail(const char* operation)
 {
 	std::fprintf(stderr, "APFS fixture: %s failed\n", operation);
 	return 1;
+}
+
+static bool isMissing(ReadOnlyVolume& volume, const std::string& path)
+{
+	try {
+		volume.stat(path);
+	} catch (const file_not_found_error&) {
+		return true;
+	}
+	return false;
+}
+
+static bool hasAttribute(ReadOnlyVolume& volume, const std::string& path, const std::string& name)
+{
+	try {
+		volume.getXattr(path, name);
+	} catch (const no_data_error&) {
+		return false;
+	}
+	return true;
+}
+
+// The volume keeps what it has looked up; the second and later answers must be the first one's.
+static int checkRepeatedLookups(ReadOnlyVolume& volume)
+{
+	const auto root = volume.stat("/");
+	const auto file = volume.stat("/hello.txt");
+	const auto link = volume.stat("/link.txt");
+	for (int i = 0; i < 3; i++) {
+		if (volume.stat("/").st_ino != root.st_ino || volume.stat("").st_ino != root.st_ino ||
+				!S_ISDIR(volume.stat("/").st_mode))
+			return fail("repeated look-up of the root");
+		const auto again = volume.stat(i == 1 ? "//hello.txt" : "/hello.txt");
+		if (again.st_ino != file.st_ino || again.st_size != file.st_size || again.st_mode != file.st_mode ||
+				again.st_mtime != file.st_mtime || file.st_ino == root.st_ino)
+			return fail("repeated look-up of a file");
+		if (volume.stat("/link.txt").st_ino != link.st_ino || link.st_ino == file.st_ino)
+			return fail("repeated look-up of a link");
+		if (!isMissing(volume, "/missing") || !isMissing(volume, "/missing/hello.txt") ||
+				!isMissing(volume, "/hello.txt/hello.txt") || !isMissing(volume, "/hello"))
+			return fail("repeated look-up of a missing file");
+		if (!hasAttribute(volume, "/hello.txt", "org.darling.test") ||
+				hasAttribute(volume, "/hello.txt", "org.darling.missing") ||
+				hasAttribute(volume, "/link.txt", "org.darling.test") ||
+				hasAttribute(volume, "/link.txt", "com.apple.fs.symlink"))
+			return fail("repeated look-up of an extended attribute");
+	}
+	return 0;
 }
 
 static int checkVolume(const DiskImage& image)
@@ -46,7 +95,7 @@ static int checkVolume(const DiskImage& image)
 	if (std::string(attr.begin(), attr.end()) != "metadata" ||
 			std::find(names.begin(), names.end(), "org.darling.test") == names.end())
 		return fail("extended attribute");
-	return 0;
+	return checkRepeatedLookups(*volume);
 }
 
 // The fixture's APFS container in a raw GPT image
