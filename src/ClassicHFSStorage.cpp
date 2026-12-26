@@ -143,9 +143,31 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 	m_freeBlocks = be(mdb.drFreeBks);
 	const uint64_t backingLength = m_reader->length();
 	if (m_blockSize == 0 || m_blockSize % sectorSize != 0 || m_totalBlocks == 0 || m_freeBlocks > m_totalBlocks ||
-			m_allocationBase < mdbOffset + sectorSize || m_allocationBase > backingLength ||
-			uint64_t(m_totalBlocks) * m_blockSize > backingLength - m_allocationBase)
+			m_allocationBase < mdbOffset + sectorSize || m_allocationBase > backingLength)
 		throw io_error("Invalid classic HFS allocation geometry");
+
+	const uint64_t allocationEnd = m_allocationBase + uint64_t(m_totalBlocks) * m_blockSize;
+	if (allocationEnd > backingLength)
+	{
+		const uint64_t bitmapOffset = uint64_t(be(mdb.drVBMSt)) * sectorSize;
+		const uint64_t bitmapBytes = (uint64_t(m_totalBlocks) + 7) / 8;
+		const uint64_t bitmapSectors = (bitmapBytes + sectorSize - 1) / sectorSize;
+		const uint64_t bitmapEnd = bitmapOffset + bitmapSectors * sectorSize;
+		if (bitmapOffset < mdbOffset + sectorSize || bitmapEnd > m_allocationBase)
+			throw io_error("Invalid classic HFS allocation geometry");
+		std::vector<uint8_t> bitmap(bitmapBytes);
+		if (m_reader->read(bitmap.data(), bitmap.size(), bitmapOffset) != int32_t(bitmap.size()))
+			throw io_error("Short classic HFS volume bitmap read");
+		for (uint32_t block = 0; block < m_totalBlocks; ++block)
+		{
+			if (!(bitmap[block / 8] & (0x80 >> (block % 8))))
+				continue;
+			const uint64_t end = m_allocationBase + (uint64_t(block) + 1) * m_blockSize;
+			if (end > backingLength)
+				throw io_error("Classic HFS image is shorter than an allocated block; "
+					"it may be a Disk Copy image whose resource fork is missing");
+		}
+	}
 
 	const auto overflow = decodeMDBFork(be(mdb.drXTFlSize), mdb.drXTExtRec);
 	ForkMap overflowMap(m_allocationBase, m_blockSize, m_totalBlocks);
