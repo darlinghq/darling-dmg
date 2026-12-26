@@ -47,10 +47,10 @@ static void reportMount(int err)
 	g_readyFd = -1;
 }
 
-static void* mountReady(struct fuse_conn_info*)
+static void* mountReady(struct fuse_conn_info* conn)
 {
 	reportMount(0);
-	return nullptr;
+	return startCacheExpiry(conn);
 }
 
 // libfuse runs fusermount itself, through the host's environment rather than ours.

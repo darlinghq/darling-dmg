@@ -15,6 +15,7 @@ public:
 
 	virtual const std::vector<Partition>& partitions() const override { return m_partitions; }
 	virtual std::shared_ptr<Reader> readerForPartition(int index) override;
+	virtual void expireCache(std::chrono::milliseconds age) override { m_zone.expireAfter(age); }
 
 	// How many decompressed blocks to keep, on a machine with this many bytes of memory
 	static size_t cachedBlocks(uint64_t memory);

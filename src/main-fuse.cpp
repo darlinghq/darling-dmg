@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <limits>
 #include <functional>
+#include <chrono>
 #include "AppleDisk.h"
 #include "GPTDisk.h"
 #include "DMGDisk.h"
@@ -20,6 +21,26 @@
 #endif
 
 std::shared_ptr<ReadOnlyVolume> g_volume;
+static std::shared_ptr<PartitionedDisk> g_disk; // null for an image without partitions
+
+// The page cache has what programs read, and it shrinks when memory is short. The decompressed blocks below it only
+// save work while more of the same run is read, so they do not have to stay.
+static const std::chrono::seconds UNUSED_BLOCK_AGE(30);
+
+// FUSE calls this when the file system runs, in the process that stays.
+static void* startCacheExpiry(struct fuse_conn_info*)
+{
+	try
+	{
+		if (g_disk)
+			g_disk->expireCache(UNUSED_BLOCK_AGE);
+	}
+	catch (const std::exception&)
+	{
+		// Without the thread, the blocks stay
+	}
+	return nullptr;
+}
 
 // The volume's name, given to Darling's kernel layer (see volumeAttribute).
 static std::string g_volumeName;
@@ -49,6 +70,7 @@ int main(int argc, const char** argv)
 	
 		memset(&ops, 0, sizeof(ops));
 	
+		ops.init = startCacheExpiry;
 		ops.getattr = hfs_getattr;
 		ops.open = hfs_open;
 		ops.read = hfs_read;
@@ -128,6 +150,7 @@ void openDisk(const char* path)
 #endif
 		openDiskImage(path, image);
 	g_volume = image.openVolume();
+	g_disk = image.partitions;
 	g_volumeName = g_volume->volumeName();
 	g_blockSize = g_volume->blockSize();
 	g_volume->usage(g_totalBytes, g_freeBytes);

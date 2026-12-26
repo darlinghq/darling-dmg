@@ -176,6 +176,12 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DMGCacheSizeTest dmg)
 	add_test(NAME DMGCacheSizeTest COMMAND DMGCacheSizeTest)
 
+	add_executable(CacheExpiryTest test/test-cache-expiry.cpp)
+	target_include_directories(CacheExpiryTest PRIVATE src)
+	target_link_libraries(CacheExpiryTest dmg)
+	add_test(NAME CacheExpiryTest COMMAND CacheExpiryTest)
+	set_tests_properties(CacheExpiryTest PROPERTIES TIMEOUT 60)
+
 	add_executable(HFSAttributeNameTest test/test-hfs-attribute-name.cpp)
 	target_include_directories(HFSAttributeNameTest PRIVATE src)
 	target_link_libraries(HFSAttributeNameTest dmg)
@@ -195,7 +201,8 @@ endif (WITH_DMG_TESTS)
 
 add_library(dmg SHARED ${dmg_sources})
 target_compile_features(dmg PRIVATE cxx_std_11)
-target_link_libraries(dmg -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
+find_package(Threads REQUIRED)
+target_link_libraries(dmg Threads::Threads -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
 if (APFS_FUSE_SOURCE_DIR)
 	# apfs-fuse declares CMake 3.0, whose policy version CMake 4 rejects.
 	if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND
