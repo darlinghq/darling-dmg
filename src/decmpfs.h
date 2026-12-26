@@ -3,7 +3,6 @@
 #include <stdint.h>
 
 #define DECMPFS_MAGIC 0x636d7066 /* cmpf */
-#define DECMPFS_ID 0xffff
 
 #define DECMPFS_XATTR_NAME "com.apple.decmpfs"
 

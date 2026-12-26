@@ -98,6 +98,11 @@ if (WITH_DMG_TESTS)
 	add_test(NAME GPTSectorSizesTest COMMAND GPTSectorSizesTest
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
 
+	add_executable(DMGResourceForkTest test/test-dmg-resource-fork.cpp)
+	target_include_directories(DMGResourceForkTest PRIVATE src)
+	target_link_libraries(DMGResourceForkTest dmg)
+	add_test(NAME DMGResourceForkTest COMMAND DMGResourceForkTest)
+
 	add_executable(DMGRunTableTest test/test-dmg-run-table.cpp)
 	target_include_directories(DMGRunTableTest PRIVATE src)
 	target_link_libraries(DMGRunTableTest dmg)

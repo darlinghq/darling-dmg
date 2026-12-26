@@ -172,7 +172,7 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 				if (rv == 0)
 				{
 					std::unique_ptr<ResourceFork> rsrc (new ResourceFork(file));
-					file = rsrc->getResource(DECMPFS_MAGIC, DECMPFS_ID);
+					file = rsrc->getFirstResource(DECMPFS_MAGIC);
 
 					if (file)
 						file.reset(new HFSZlibReader(file, hdr->uncompressed_size));
