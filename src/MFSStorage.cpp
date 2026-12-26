@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <set>
 #include <utility>
 
 namespace MFS
@@ -102,7 +101,6 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 
 	m_created = bigEndian<uint32_t>(&header[2]);
 	m_backedUp = bigEndian<uint32_t>(&header[6]);
-	const uint32_t recordedFiles = bigEndian<uint16_t>(&header[12]);
 	const uint32_t directoryStart = bigEndian<uint16_t>(&header[14]);
 	const uint32_t directoryBlocks = bigEndian<uint16_t>(&header[16]);
 	m_totalBlocks = bigEndian<uint16_t>(&header[18]);
@@ -121,8 +119,7 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 	if (m_blockSize == 0 || m_blockSize % SectorSize != 0 || m_totalBlocks == 0 || m_totalBlocks > 4094 ||
 			m_freeBlocks > m_totalBlocks || directoryBlocks == 0 || directoryOffset > length ||
 			directorySize > length - directoryOffset || m_allocationBase > length ||
-			uint64_t(m_totalBlocks) * m_blockSize > length - m_allocationBase ||
-			recordedFiles > directorySize / (DirectoryRecordFixedSize + 1))
+			uint64_t(m_totalBlocks) * m_blockSize > length - m_allocationBase)
 		throw io_error("Invalid MFS volume geometry");
 
 	const uint64_t mapSize = (uint64_t(m_totalBlocks) * 3 + 1) / 2;
@@ -134,7 +131,8 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 			int32_t(m_allocationMap.size()))
 		throw io_error("Short MFS allocation map");
 
-	std::set<uint32_t> fileIDs;
+	// A record that cannot be parsed ends its block only, so that the other files stay reachable.
+	bool readableDirectoryBlock = false;
 	std::array<uint8_t, SectorSize> block;
 	for (uint32_t blockIndex = 0; blockIndex < directoryBlocks; ++blockIndex)
 	{
@@ -142,50 +140,50 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 				int32_t(block.size()))
 			throw io_error("Short MFS directory block");
 
+		bool readable = false;
 		for (size_t offset = 0; offset + DirectoryRecordFixedSize + 1 <= block.size();)
 		{
 			const uint8_t flags = block[offset];
 			const uint8_t fileNameLength = block[offset + 50];
 			if (!(flags & 0x80) && fileNameLength == 0)
+			{
+				readable = true;
 				break;
+			}
 			const size_t unalignedSize = DirectoryRecordFixedSize + fileNameLength;
 			const size_t recordSize = (unalignedSize + 1) & ~size_t(1);
 			if (recordSize > block.size() - offset)
-				throw io_error("MFS directory entry crosses a block boundary");
+			{
+				// An unused record may claim any length; it only ends the block.
+				readable = readable || !(flags & 0x80);
+				break;
+			}
 
 			if (flags & 0x80)
 			{
 				if (fileNameLength == 0)
-					throw io_error("MFS directory entry has no name");
+					break;
 				const uint8_t* record = block.data() + offset;
 				Entry entry;
 				entry.flags = flags;
 				std::copy_n(record + 2, 16, entry.finderInfo.begin());
 				entry.fileID = bigEndian<uint32_t>(record + 18);
+				// File numbers can be damaged, and number 2 is the root directory's inode.
+				entry.inode = 3 + m_entries.size();
 				entry.dataFork = readFork(record, 22, 24, 28);
 				entry.resourceFork = readFork(record, 32, 34, 38);
 				entry.created = bigEndian<uint32_t>(record + 42);
 				entry.modified = bigEndian<uint32_t>(record + 46);
 				entry.nameBytes.assign(reinterpret_cast<const char*>(record + 51), fileNameLength);
-				if (entry.fileID == 0 || !fileIDs.insert(entry.fileID).second)
-					throw io_error("Invalid or duplicate MFS file number");
 				m_entries.push_back(std::move(entry));
-				if (m_entries.size() > recordedFiles)
-					throw io_error("MFS directory contains more files than recorded");
 			}
+			readable = true;
 			offset += recordSize;
 		}
+		readableDirectoryBlock = readableDirectoryBlock || readable;
 	}
-	if (m_entries.size() != recordedFiles)
-		throw io_error("MFS directory file count mismatch");
-
-	// Validate both chains while the directory is being accepted, so a damaged image cannot become a mount
-	// whose files fail only after an arbitrary lookup.
-	for (const Entry& entry : m_entries)
-	{
-		openFork(entry.dataFork);
-		openFork(entry.resourceFork);
-	}
+	if (!readableDirectoryBlock)
+		throw io_error("Unreadable MFS directory");
 }
 
 uint16_t Storage::allocationEntry(uint16_t block) const
@@ -205,22 +203,20 @@ std::shared_ptr<Reader> Storage::openFork(const ForkInfo& fork) const
 	if (fork.logicalSize > fork.physicalSize || fork.physicalSize > capacity ||
 			fork.physicalSize % m_blockSize != 0)
 		throw io_error("Invalid MFS fork size");
-	if (fork.physicalSize == 0)
-	{
-		if (fork.firstBlock != 0 || fork.logicalSize != 0)
-			throw io_error("Invalid empty MFS fork");
+	if (fork.logicalSize == 0)
 		return std::make_shared<ForkReader>(m_reader, 0, std::vector<ForkRun>());
-	}
-	if (fork.firstBlock < 2 || uint32_t(fork.firstBlock) >= m_totalBlocks + 2)
-		throw io_error("Invalid first MFS allocation block");
 
-	const uint32_t blocks = fork.physicalSize / m_blockSize;
+	// Only the blocks that hold the logical length matter; damage further down the chain loses no data.
+	const uint32_t blocks = (uint64_t(fork.logicalSize) + m_blockSize - 1) / m_blockSize;
 	std::vector<bool> visited(m_totalBlocks);
 	std::vector<ForkRun> runs;
 	uint16_t block = fork.firstBlock;
 	uint64_t logical = 0;
 	for (uint32_t index = 0; index < blocks; ++index)
 	{
+		// 0 marks a free block and 1 the end of a chain, so neither can hold data.
+		if (block < 2 || uint32_t(block) >= m_totalBlocks + 2)
+			throw io_error("MFS allocation chain ends before its fork does");
 		const size_t mapIndex = block - 2;
 		if (visited[mapIndex])
 			throw io_error("Loop in MFS allocation chain");
@@ -231,21 +227,7 @@ std::shared_ptr<Reader> Storage::openFork(const ForkInfo& fork) const
 		else
 			runs.push_back({logical, logical + m_blockSize, physical});
 		logical += m_blockSize;
-
-		const uint16_t next = allocationEntry(block);
-		if (index + 1 == blocks)
-		{
-			if (next != 1)
-				throw io_error("MFS allocation chain exceeds its physical length");
-		}
-		else
-		{
-			if (next == 0)
-				throw io_error("MFS allocation chain points to a free block");
-			if (next == 1 || next < 2 || uint32_t(next) >= m_totalBlocks + 2)
-				throw io_error("MFS allocation chain ends outside of the volume");
-			block = next;
-		}
+		block = allocationEntry(block);
 	}
 	return std::make_shared<ForkReader>(m_reader, fork.logicalSize, std::move(runs));
 }

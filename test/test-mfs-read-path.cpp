@@ -243,12 +243,15 @@ void verifyVolume(const Bytes& imageBytes, const std::string& expectedScheme = "
 	check(S_ISDIR(root.st_mode) && root.st_ino == 2 && root.st_mtime == 2, "MFS root metadata and dates");
 
 	const auto listing = volume->listDirectory("/");
-	const std::string alpha = nameForInode(listing, 10);
-	const std::string empty = nameForInode(listing, 11);
-	const std::string slash = nameForInode(listing, 12);
-	const std::string colon = nameForInode(listing, 13);
-	const std::string longName = nameForInode(listing, 14);
+	const std::string alpha = nameForInode(listing, 3);
+	const std::string empty = nameForInode(listing, 4);
+	const std::string slash = nameForInode(listing, 5);
+	const std::string colon = nameForInode(listing, 6);
+	const std::string longName = nameForInode(listing, 7);
 	check(alpha == "Alpha" && empty == "Empty", "ordinary MFS names");
+	check(listing.at("Alpha" + ForkSuffix).st_ino == listing.at("Alpha").st_ino &&
+			listing.at("Empty" + ForkSuffix).st_ino == listing.at("Empty").st_ino,
+		"MFS forks use their file's stable inode");
 	check(slash != colon && slash.size() <= 255 && colon.size() <= 255, "slash and colon names stay distinct");
 	check(longName.size() <= 255, "expanded Mac Roman name stays within NAME_MAX");
 	check(readAll(volume->openFile("/" + slash)) == text("slash") &&
@@ -411,9 +414,16 @@ Bytes makeUDIF(const Bytes& volume)
 void verifyDamage(const Bytes& source)
 {
 	const auto rejects = [](const Bytes& bytes, const std::string& description) {
-		expectError<std::exception>([&] {
+		expectError<io_error>([&] {
 			openMFSVolume(std::make_shared<MemoryReader>(bytes));
 		}, description);
+	};
+	const auto damagedDataFork = [](const Bytes& bytes, const std::string& description) {
+		const auto volume = openMFSVolume(std::make_shared<MemoryReader>(bytes));
+		const auto listing = volume->listDirectory("/");
+		check(listing.count("Alpha") == 1, description + " is still listed");
+		expectError<io_error>([&] { volume->openFile("/Alpha"); }, description);
+		check(readAll(volume->openFile("/Empty")).empty(), description + " does not hide other files");
 	};
 	rejects(Bytes(source.begin(), source.begin() + HeaderOffset + 20), "truncated MFS image");
 	auto bad = source;
@@ -421,32 +431,137 @@ void verifyDamage(const Bytes& source)
 	rejects(bad, "zero MFS allocation block size");
 	bad = source;
 	setAllocation(bad, 5, 2);
-	rejects(bad, "looping MFS allocation chain");
+	damagedDataFork(bad, "looping MFS allocation chain");
 	bad = source;
 	setAllocation(bad, 2, 1000);
-	rejects(bad, "out-of-volume MFS allocation chain");
+	damagedDataFork(bad, "out-of-volume MFS allocation chain");
 	bad = source;
 	setAllocation(bad, 2, 0);
-	rejects(bad, "MFS allocation chain through a free block");
+	damagedDataFork(bad, "MFS allocation chain through a free block");
 	bad = source;
 	setAllocation(bad, 2, 1);
-	rejects(bad, "premature end of MFS allocation chain");
-	bad = source;
-	bad[(DirectoryStart + 2) * SectorSize + 306] = 0x80;
-	bad[(DirectoryStart + 2) * SectorSize + 306 + 50] = 255;
-	rejects(bad, "MFS directory entry crossing a block");
+	damagedDataFork(bad, "premature end of MFS allocation chain");
 	bad = source;
 	put32(bad, DirectoryStart * SectorSize + 24, source.size() + 1);
-	rejects(bad, "MFS logical fork larger than the volume");
+	damagedDataFork(bad, "MFS logical fork larger than its physical size");
 	bad = source;
 	put32(bad, DirectoryStart * SectorSize + 28, source.size() + SectorSize);
-	rejects(bad, "MFS physical fork larger than the volume");
-	bad = source;
-	put16(bad, HeaderOffset + 12, 0xffff);
-	rejects(bad, "more MFS files than fit in the directory");
+	damagedDataFork(bad, "MFS physical fork larger than the volume");
 	bad = source;
 	put16(bad, DirectoryStart * SectorSize + 22, 0);
-	rejects(bad, "nonempty MFS fork starting at block zero");
+	damagedDataFork(bad, "nonempty MFS fork starting at block zero");
+
+	bad = source;
+	setAllocation(bad, 4, 4);
+	const auto volume = openMFSVolume(std::make_shared<MemoryReader>(bad));
+	const auto listing = volume->listDirectory("/");
+	check(listing.count("Alpha" + ForkSuffix) == 1, "damaged MFS resource fork is listed");
+	expectError<io_error>([&] { volume->openFile("/Alpha" + ForkSuffix); },
+		"damaged MFS resource fork path");
+	expectError<io_error>([&] { volume->getXattr("/Alpha", ResourceFork); },
+		"damaged MFS resource fork xattr");
+	check(readAll(volume->openFile("/Alpha")).size() == 1100,
+		"damaged MFS resource fork does not damage the data fork");
+
+	bad = source;
+	for (size_t block = 0; block < DirectoryBlocks; ++block)
+	{
+		bad[(DirectoryStart + block) * SectorSize] = 0x80;
+		bad[(DirectoryStart + block) * SectorSize + 50] = 0;
+	}
+	rejects(bad, "entire unreadable MFS directory");
+}
+
+std::set<ino_t> fileInodes(const std::map<std::string, struct stat>& listing)
+{
+	std::set<ino_t> inodes;
+	for (const auto& item : listing)
+		if (item.first.find(ForkSuffix) == std::string::npos)
+			inodes.insert(item.second.st_ino);
+	return inodes;
+}
+
+void verifyDirectoryRecovery(const Bytes& source)
+{
+	auto changed = source;
+	put16(changed, HeaderOffset + 12, 0xffff);
+	auto volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+	check(fileInodes(volume->listDirectory("/")).size() == 5,
+		"recorded MFS file count does not limit the directory");
+	put16(changed, HeaderOffset + 12, 0);
+	volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+	check(fileInodes(volume->listDirectory("/")).size() == 5,
+		"zero recorded MFS file count does not hide directory entries");
+
+	changed = source;
+	changed[DirectoryStart * SectorSize + 50] = 0;
+	volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+	const auto later = volume->listDirectory("/");
+	check(fileInodes(later).size() == 3 && !later.count("Alpha") && !later.count("Empty"),
+		"unparseable MFS record ends only its directory block");
+	std::set<Bytes> contents;
+	for (const auto& item : later)
+	{
+		if (item.first.find(ForkSuffix) == std::string::npos)
+			contents.insert(readAll(volume->openFile("/" + item.first)));
+	}
+	check(contents == std::set<Bytes>{text("slash"), text("colon"), text("long")},
+		"MFS directory blocks after an unparseable record remain readable");
+
+	changed = source;
+	const size_t leftover = (DirectoryStart + 2) * SectorSize + 306;
+	changed[leftover] = 0;
+	changed[leftover + 50] = 255;
+	volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+	check(fileInodes(volume->listDirectory("/")).size() == 5,
+		"oversized unused MFS directory record ends its block");
+
+	changed = source;
+	for (size_t block = 0; block < DirectoryBlocks; ++block)
+	{
+		changed[(DirectoryStart + block) * SectorSize] = 0;
+		changed[(DirectoryStart + block) * SectorSize + 50] = 255;
+	}
+	volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+	check(volume->listDirectory("/").empty(), "an MFS directory of unused records is empty, not damaged");
+}
+
+void verifyInodes(const Bytes& source)
+{
+	auto changed = source;
+	put32(changed, DirectoryStart * SectorSize + 18, 2);
+	put32(changed, DirectoryStart * SectorSize + 112 + 18, 0);
+	put32(changed, (DirectoryStart + 1) * SectorSize + 18, 0);
+	put32(changed, (DirectoryStart + 1) * SectorSize + 52 + 18, 2);
+	put32(changed, (DirectoryStart + 2) * SectorSize + 18, 2);
+	const auto first = openMFSVolume(std::make_shared<MemoryReader>(changed))->listDirectory("/");
+	const auto second = openMFSVolume(std::make_shared<MemoryReader>(changed))->listDirectory("/");
+	const auto inodes = fileInodes(first);
+	check(inodes == std::set<ino_t>{3, 4, 5, 6, 7} && !inodes.count(2),
+		"zero, duplicate, and root-colliding MFS file numbers get unique inodes");
+	check(first.size() == second.size(), "stable MFS inode listing size");
+	for (const auto& item : first)
+		check(second.at(item.first).st_ino == item.second.st_ino, "MFS inodes are stable for the same image");
+	check(first.at("Alpha" + ForkSuffix).st_ino == first.at("Alpha").st_ino &&
+			first.at("Empty" + ForkSuffix).st_ino == first.at("Empty").st_ino,
+		"both MFS forks have the same inode as in classic HFS");
+}
+
+void verifyLongChain(const Bytes& source)
+{
+	auto changed = source;
+	Bytes expected(1100);
+	std::fill_n(expected.begin(), 512, 'A');
+	std::fill_n(expected.begin() + 512, 512, 'B');
+	std::fill(expected.begin() + 1024, expected.end(), 'C');
+	// What follows the last block of the contents: more blocks, a free block, the block itself, one outside.
+	for (const uint16_t next : {uint16_t(11), uint16_t(0), uint16_t(3), uint16_t(1000)})
+	{
+		setAllocation(changed, 3, next);
+		const auto volume = openMFSVolume(std::make_shared<MemoryReader>(changed));
+		check(readAll(volume->openFile("/Alpha")) == expected,
+			"the MFS allocation chain after the contents does not matter");
+	}
 }
 
 void fuzz(const Bytes& source, uint64_t rounds)
@@ -463,7 +578,15 @@ void fuzz(const Bytes& source, uint64_t rounds)
 			const auto volume = openMFSVolume(std::make_shared<MemoryReader>(std::move(changed)));
 			const auto listing = volume->listDirectory("/");
 			for (const auto& item : listing)
-				readAll(volume->openFile("/" + item.first));
+			{
+				try
+				{
+					readAll(volume->openFile("/" + item.first));
+				}
+				catch (const std::exception&)
+				{
+				}
+			}
 		}
 		catch (const std::exception&)
 		{
@@ -521,6 +644,9 @@ int main(int argc, char** argv)
 		verifyVolume(makeUDIF(raw));
 		verifyVolume(makeAPM(raw), "Apple_partition_scheme");
 		verifyDamage(raw);
+		verifyDirectoryRecovery(raw);
+		verifyInodes(raw);
+		verifyLongChain(raw);
 		if (argc == 2)
 			verifySample(argv[1]);
 		else if (argc == 3 && std::string(argv[1]) == "--fuzz")

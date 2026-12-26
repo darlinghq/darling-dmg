@@ -24,6 +24,7 @@ struct Entry
 {
 	uint8_t flags = 0;
 	uint32_t fileID = 0;
+	uint64_t inode = 0;
 	uint32_t created = 0;
 	uint32_t modified = 0;
 	std::array<uint8_t, 32> finderInfo{};

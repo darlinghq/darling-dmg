@@ -56,7 +56,7 @@ struct ResolvedEntry
 struct stat fileStat(const Entry& entry, bool resource)
 {
 	struct stat result{};
-	result.st_ino = entry.fileID;
+	result.st_ino = entry.inode;
 	result.st_mode = S_IFREG | 0444;
 	result.st_nlink = 1;
 	result.st_blksize = 512;

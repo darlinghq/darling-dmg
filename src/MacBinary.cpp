@@ -4,6 +4,11 @@
 #include "exceptions.h"
 #include <stdexcept>
 
+namespace
+{
+constexpr uint32_t MacBinarySignature = 'mBIN';
+}
+
 MacBinary::MacBinary(std::shared_ptr<Reader> reader)
 	: m_reader(reader)
 {
@@ -15,7 +20,7 @@ Reader* MacBinary::getDataFork()
 {
 	uint32_t extraLen = 0;
 
-	if (be(m_header.signature) == 0x6d42494e)
+	if (be(m_header.signature) == MacBinarySignature)
 		extraLen = be(m_header.sec_header_len);
 
 	return new SubReader(m_reader, sizeof(m_header) + extraLen, be(m_header.data_len));
@@ -25,7 +30,7 @@ Reader* MacBinary::getResourceFork()
 {
 	uint32_t extraLen = 0;
 
-	if (be(m_header.signature) == 0x6d42494e)
+	if (be(m_header.signature) == MacBinarySignature)
 		extraLen = be(m_header.sec_header_len);
 
 	extraLen += be(m_header.data_len);
@@ -52,7 +57,7 @@ bool MacBinary::isMacBinary(Reader* reader)
 			header.zero != 0 || header.zero2 != 0)
 		return false;
 
-	const uint64_t secondary = be(header.signature) == 0x6d42494e ? be(header.sec_header_len) : 0;
+	const uint64_t secondary = be(header.signature) == MacBinarySignature ? be(header.sec_header_len) : 0;
 	const uint64_t dataStart = sizeof(header) + secondary;
 	const uint64_t dataLength = be(header.data_len);
 	const uint64_t resourceStart = sizeof(header) + ((secondary + dataLength + 127) / 128) * 128;
