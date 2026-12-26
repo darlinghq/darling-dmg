@@ -30,6 +30,7 @@ set(dmg_sources
 	src/DMGDecompressor.cpp
 	src/adc.cpp
 	src/HFSZlibReader.cpp
+	src/HFSDecmpfsReader.cpp
 	src/MemoryReader.cpp
 
 	src/GPTDisk.cpp
@@ -195,12 +196,20 @@ if (WITH_DMG_TESTS)
 	add_test(NAME CacheExpiryTest COMMAND CacheExpiryTest)
 	set_tests_properties(CacheExpiryTest PROPERTIES TIMEOUT 60)
 
+	add_executable(HFSDecmpfsTest test/test-hfs-decmpfs.cpp)
+	target_include_directories(HFSDecmpfsTest PRIVATE src)
+	target_link_libraries(HFSDecmpfsTest dmg)
+	add_test(NAME HFSDecmpfsTest COMMAND HFSDecmpfsTest)
+
 	add_executable(HFSAttributeNameTest test/test-hfs-attribute-name.cpp)
 	target_include_directories(HFSAttributeNameTest PRIVATE src)
 	target_link_libraries(HFSAttributeNameTest dmg)
 	add_test(NAME HFSAttributeNameTest COMMAND HFSAttributeNameTest)
 
 	if (APFS_FUSE_SOURCE_DIR)
+		target_compile_definitions(HFSDecmpfsTest PRIVATE COMPILE_WITH_LZFSE=1)
+		target_include_directories(HFSDecmpfsTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
+		target_link_libraries(HFSDecmpfsTest lzfse)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
 		target_include_directories(ReadPathTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
 		target_link_libraries(ReadPathTest lzfse)
