@@ -1,5 +1,6 @@
 #include "DiskImage.h"
 #include "ClassicHFSVolume.h"
+#include "MFSVolume.h"
 #include "HFSHighLevelVolume.h"
 #include "ISO9660Volume.h"
 #ifdef DARLING_DMG_APFS
@@ -9,6 +10,7 @@
 #include "GPTDisk.h"
 #include "DMGDisk.h"
 #include "FileReader.h"
+#include "MacBinary.h"
 #include "SubReader.h"
 #include "be.h"
 #include "exceptions.h"
@@ -30,7 +32,7 @@ static std::shared_ptr<Reader> partitionReader(const DiskImage& image, size_t in
 	return std::shared_ptr<Reader>(owner, owner->reader.get());
 }
 
-static std::shared_ptr<ReadOnlyVolume> openIfHFS(const std::shared_ptr<Reader>& reader)
+static std::shared_ptr<ReadOnlyVolume> openIfMacVolume(const std::shared_ptr<Reader>& reader)
 {
 	// Both the HFS Plus volume header and the classic MDB start at byte 1024.
 	uint8_t header[sizeof(HFSPlusVolumeHeader)];
@@ -40,6 +42,8 @@ static std::shared_ptr<ReadOnlyVolume> openIfHFS(const std::shared_ptr<Reader>& 
 		return nullptr;
 	memcpy(&signature, header, sizeof(signature));
 	signature = be(signature);
+	if (signature == 0xd2d7)
+		return openMFSVolume(reader);
 	if (signature == HFS_SIGNATURE)
 	{
 		HFSMasterDirectoryBlock mdb;
@@ -125,6 +129,28 @@ static bool openIfISO9660(const std::shared_ptr<Reader>& reader, DiskImage& imag
 	return bool(image.volume);
 }
 
+static bool openUnpartitioned(const std::shared_ptr<Reader>& reader, DiskImage& image, bool allowMacBinary)
+{
+	image.volume = openIfMacVolume(reader);
+	if (image.volume || openIfAPFS(reader, image) || openIfISO9660(reader, image))
+		return true;
+	if (auto disk = openDiskCopy42(reader))
+	{
+		image.volume = openIfMacVolume(disk);
+		if (image.volume)
+			return true;
+		throw function_not_implemented_error("No supported volume in DiskCopy 4.2 image");
+	}
+	if (allowMacBinary && MacBinary::isMacBinary(reader.get()))
+	{
+		MacBinary wrapper(reader);
+		if (openUnpartitioned(wrapper.dataFork(), image, false))
+			return true;
+		throw function_not_implemented_error("No supported volume in MacBinary wrapper");
+	}
+	return false;
+}
+
 int DiskImage::duplicateDescriptor(int minimum) const
 {
 	// openDiskImage constructs file from a FileReader before opening the volume.
@@ -144,28 +170,19 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 		image.partitions.reset(new AppleDisk(image.file));
 	else
 	{
-		image.volume = openIfHFS(image.file);
-		if (image.volume || openIfAPFS(image.file, image) || openIfISO9660(image.file, image))
+		if (openUnpartitioned(image.file, image, true))
 			return;
-		// Tried last, so that no file which opens without this changes.
-		if (auto disk = openDiskCopy42(image.file))
-		{
-			image.volume = openIfHFS(disk);
-			if (image.volume)
-				return;
-			throw function_not_implemented_error("No HFS volume in DiskCopy 4.2 image");
-		}
 		throw function_not_implemented_error("Unsupported file format");
 	}
 
 	const std::vector<PartitionedDisk::Partition>& parts = image.partitions->partitions();
 	for (size_t i = 0; i < parts.size(); i++)
 	{
-		if (parts[i].type == "Apple_HFS" || parts[i].type == "Apple_HFSX")
+		if (parts[i].type == "Apple_HFS" || parts[i].type == "Apple_HFSX" || parts[i].type == "Apple_MFS")
 		{
-			image.volume = openIfHFS(partitionReader(image, i));
+			image.volume = openIfMacVolume(partitionReader(image, i));
 			if (!image.volume)
-				throw io_error("Invalid HFS volume header");
+				throw io_error("Invalid Macintosh volume header");
 			return;
 		}
 	}
@@ -176,7 +193,7 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 		if (!parts[i].type.empty())
 			continue;
 
-		image.volume = openIfHFS(partitionReader(image, i));
+		image.volume = openIfMacVolume(partitionReader(image, i));
 		if (image.volume)
 			return;
 	}

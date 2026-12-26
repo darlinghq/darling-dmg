@@ -7,14 +7,15 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 ## Supported file types
 
 * DMG (UDIF) files containing an Apple Disk Image.
-* Apple Disk Images containing a classic HFS (Mac OS Standard), HFS+, or HFSX file system.
-* Apple DiskCopy 4.2 floppy images containing an HFS or HFS+ file system.
-* Raw classic HFS volumes and classic HFS partitions in disks with an Apple Partition Map.
+* Apple Disk Images containing an MFS, classic HFS (Mac OS Standard), HFS+, or HFSX file system.
+* Apple DiskCopy 4.2 floppy images containing an MFS, HFS, or HFS+ file system, including MacBinary-wrapped images.
+* Raw MFS and classic HFS volumes, and MFS or classic HFS partitions in disks with an Apple Partition Map.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
 * Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
 * ISO 9660 file systems with Joliet or Rock Ridge names, on their own, in UDIF images or in partitioned disks. A disc which also has an HFS volume opens that one.
 
-The classic HFS reader interprets names as MacRoman and timestamps as UTC wall time.
+The MFS and classic HFS readers interpret names as MacRoman and timestamps as UTC wall time. MFS is flat: Finder's
+apparent folders are desktop metadata, not file-system directories, so all of its files appear at the volume root.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
@@ -64,7 +65,7 @@ darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 
 ### Accessing resource forks
 
-HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`.
+MFS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`.
 
 For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an on-demand AppleDouble companion at `/original/._filename`. This requires Darling's AppleDouble xattr fallback. If that path already belongs to a catalog entry or exceeds the filesystem's filename limit, use the literal resource fork path.
 

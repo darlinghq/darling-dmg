@@ -13,6 +13,7 @@ endif ()
 
 set(dmg_sources
 	src/unichar.cpp
+	src/MacRoman.cpp
 	src/Reader.cpp
 	src/FileReader.cpp
 	src/HFSVolume.cpp
@@ -43,6 +44,8 @@ set(dmg_sources
 	src/ClassicHFSBTree.cpp
 	src/ClassicHFSStorage.cpp
 	src/ClassicHFSVolume.cpp
+	src/MFSStorage.cpp
+	src/MFSVolume.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
