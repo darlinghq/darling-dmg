@@ -171,6 +171,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(CachedReaderTest dmg)
 	add_test(NAME CachedReaderTest COMMAND CachedReaderTest)
 
+	add_executable(DMGCacheSizeTest test/test-dmg-cache-size.cpp)
+	target_include_directories(DMGCacheSizeTest PRIVATE src)
+	target_link_libraries(DMGCacheSizeTest dmg)
+	add_test(NAME DMGCacheSizeTest COMMAND DMGCacheSizeTest)
+
 	add_executable(HFSAttributeNameTest test/test-hfs-attribute-name.cpp)
 	target_include_directories(HFSAttributeNameTest PRIVATE src)
 	target_link_libraries(HFSAttributeNameTest dmg)

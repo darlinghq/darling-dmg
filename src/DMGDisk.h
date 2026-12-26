@@ -16,6 +16,9 @@ public:
 	virtual const std::vector<Partition>& partitions() const override { return m_partitions; }
 	virtual std::shared_ptr<Reader> readerForPartition(int index) override;
 
+	// How many decompressed blocks to keep, on a machine with this many bytes of memory
+	static size_t cachedBlocks(uint64_t memory);
+
 	static bool isDMG(std::shared_ptr<Reader> reader);
 	// The data of block table -1 if it starts the disk, else null. It is not listed among the partitions, but an
 	// image without a partition map, such as one converted from an ISO 9660 image, keeps its volume there.
