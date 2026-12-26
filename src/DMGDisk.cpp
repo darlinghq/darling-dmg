@@ -16,8 +16,8 @@
 
 size_t DMGDisk::cachedBlocks(uint64_t memory)
 {
-	// 1/128 of the memory of the machine, between 32 and 160 MB: a mounted image keeps its cache until it is unmounted,
-	// unlike the page cache above it. A smaller cache makes the first read of a file slower, as compressed
+	// 1/128 of the memory of the machine, between 32 and 160 MB: a mounted image keeps what it uses until it was
+	// unused for a while (see main-fuse.cpp), also when memory is short, unlike the page cache above it. A smaller cache makes the first read of a file slower, as compressed
 	// runs are expanded again; what was read once comes from the page cache. 32 MB hold on to the runs being read.
 	const uint64_t blocks = memory / 128 / CacheZone::BLOCK_SIZE;
 	return size_t(std::min<uint64_t>(std::max<uint64_t>(blocks, 8000), 40000));
