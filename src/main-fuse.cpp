@@ -145,7 +145,7 @@ void openDisk(const char* path)
 
 #ifdef DARLING
 	if (g_imageFd >= 0)
-		openDiskImage(g_imageFd, image);
+		openDiskImage(g_imageFd, path, image);
 	else
 #endif
 		openDiskImage(path, image);

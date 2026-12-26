@@ -7,6 +7,9 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 ## Supported file types
 
 * DMG (UDIF) files containing an Apple Disk Image.
+* Disk Copy 6 (NDIF) images with stored, zero-filled, or ADC-compressed chunks. The resource fork may be embedded
+  in MacBinary, stored in the Linux `user.com.apple.ResourceFork` extended attribute, or kept in an AppleDouble
+  `._name` companion. KenCode compression is recognized but is not supported.
 * Apple Disk Images containing an MFS, classic HFS (Mac OS Standard), HFS+, or HFSX file system.
 * Apple DiskCopy 4.2 floppy images containing an MFS, HFS, or HFS+ file system, including MacBinary-wrapped images.
 * Raw MFS and classic HFS volumes, and MFS or classic HFS partitions in disks with an Apple Partition Map.

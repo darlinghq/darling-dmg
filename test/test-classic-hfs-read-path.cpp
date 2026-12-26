@@ -652,20 +652,26 @@ Bytes compressionResource(uint32_t entries, const Bytes& block, uint32_t recorde
 		table[i] = values[i / 4] >> (8 * (i % 4));
 	table.insert(table.end(), block.begin(), block.end());
 	const uint32_t dataOffset = 16, mapOffset = dataOffset + 4 + table.size();
-	Bytes fork(mapOffset + 26 + 2 + 8 + 10);
+	Bytes fork(mapOffset + 50);
 	const auto put32 = [&](size_t at, uint32_t value) {
 		put16(&fork[at], value >> 16);
 		put16(&fork[at + 2], value);
 	};
 	put32(0, dataOffset);
 	put32(4, mapOffset);
+	put32(8, 4 + table.size());
+	put32(12, 50);
 	put32(dataOffset, table.size());
 	std::copy(table.begin(), table.end(), fork.begin() + dataOffset + 4);
-	put16(&fork[mapOffset + 24], 26); // the list follows the map header
-	const size_t item = mapOffset + 28;
+	std::copy_n(fork.begin(), 16, fork.begin() + mapOffset);
+	put16(&fork[mapOffset + 24], 28); // the list follows the map header
+	put16(&fork[mapOffset + 26], 50);
+	put16(&fork[mapOffset + 28], 0); // one type
+	const size_t item = mapOffset + 30;
 	put32(item, 0x636d7066);
-	put16(&fork[item + 6], 8); // the pointers follow the one item
+	put16(&fork[item + 6], 10); // the pointers follow the one item
 	put16(&fork[item + 8], 0xffff);
+	put16(&fork[item + 10], 0xffff);
 	return fork;
 }
 

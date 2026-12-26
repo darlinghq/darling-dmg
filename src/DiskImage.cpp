@@ -10,7 +10,9 @@
 #include "GPTDisk.h"
 #include "DMGDisk.h"
 #include "FileReader.h"
+#include "ImageResourceFork.h"
 #include "MacBinary.h"
+#include "NDIFReader.h"
 #include "SubReader.h"
 #include "be.h"
 #include "exceptions.h"
@@ -129,7 +131,7 @@ static bool openIfISO9660(const std::shared_ptr<Reader>& reader, DiskImage& imag
 	return bool(image.volume);
 }
 
-static bool openUnpartitioned(const std::shared_ptr<Reader>& reader, DiskImage& image, bool allowMacBinary)
+static bool openUnpartitioned(const std::shared_ptr<Reader>& reader, DiskImage& image)
 {
 	image.volume = openIfMacVolume(reader);
 	if (image.volume || openIfAPFS(reader, image) || openIfISO9660(reader, image))
@@ -141,13 +143,6 @@ static bool openUnpartitioned(const std::shared_ptr<Reader>& reader, DiskImage& 
 			return true;
 		throw function_not_implemented_error("No supported volume in DiskCopy 4.2 image");
 	}
-	if (allowMacBinary && MacBinary::isMacBinary(reader.get()))
-	{
-		MacBinary wrapper(reader);
-		if (openUnpartitioned(wrapper.dataFork(), image, false))
-			return true;
-		throw function_not_implemented_error("No supported volume in MacBinary wrapper");
-	}
 	return false;
 }
 
@@ -157,20 +152,33 @@ int DiskImage::duplicateDescriptor(int minimum) const
 	return static_cast<FileReader&>(*file).duplicateDescriptor(minimum);
 }
 
-static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
+static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> resourceFork, DiskImage& image)
 {
 	image = DiskImage{};
 	image.file = std::move(file);
+	std::shared_ptr<Reader> content = image.file;
+	if (MacBinary::isMacBinary(content.get()))
+	{
+		MacBinary wrapper(content);
+		content = wrapper.dataFork();
+		if (auto ndif = openNDIF(content, wrapper.resourceFork()))
+			content = std::move(ndif);
+	}
+	else if (resourceFork)
+	{
+		if (auto ndif = openNDIF(content, resourceFork))
+			content = std::move(ndif);
+	}
 
-	if (DMGDisk::isDMG(image.file))
-		image.partitions.reset(new DMGDisk(image.file));
-	else if (GPTDisk::isGPTDisk(image.file))
-		image.partitions.reset(new GPTDisk(image.file));
-	else if (AppleDisk::isAppleDisk(image.file))
-		image.partitions.reset(new AppleDisk(image.file));
+	if (DMGDisk::isDMG(content))
+		image.partitions.reset(new DMGDisk(content));
+	else if (GPTDisk::isGPTDisk(content))
+		image.partitions.reset(new GPTDisk(content));
+	else if (AppleDisk::isAppleDisk(content))
+		image.partitions.reset(new AppleDisk(content));
 	else
 	{
-		if (openUnpartitioned(image.file, image, true))
+		if (openUnpartitioned(content, image))
 			return;
 		throw function_not_implemented_error("Unsupported file format");
 	}
@@ -207,7 +215,7 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 
 	// ISO 9660 comes last, so a hybrid disc opens its HFS volume. Its ISO part starts where the disk does:
 	// the file itself, or the first block table of a UDIF container.
-	std::shared_ptr<Reader> diskStart = image.file;
+	std::shared_ptr<Reader> diskStart = content;
 	if (auto dmg = dynamic_cast<DMGDisk*>(image.partitions.get()))
 		diskStart = dmg->readerForDiskStart();
 	if (diskStart && openIfISO9660(diskStart, image))
@@ -237,12 +245,25 @@ static void readDiskImage(std::shared_ptr<Reader> file, DiskImage& image)
 
 void openDiskImage(const char* path, DiskImage& image)
 {
-	readDiskImage(std::make_shared<FileReader>(path), image);
+	auto file = std::make_shared<FileReader>(path);
+	std::shared_ptr<Reader> resource;
+	if (!MacBinary::isMacBinary(file.get()))
+		resource = imageResourceFork(path);
+	readDiskImage(std::move(file), std::move(resource), image);
 }
 
 void openDiskImage(int fd, DiskImage& image)
 {
-	readDiskImage(std::make_shared<FileReader>(fd), image);
+	readDiskImage(std::make_shared<FileReader>(fd), nullptr, image);
+}
+
+void openDiskImage(int fd, const char* path, DiskImage& image)
+{
+	auto file = std::make_shared<FileReader>(fd);
+	std::shared_ptr<Reader> resource;
+	if (!MacBinary::isMacBinary(file.get()))
+		resource = imageResourceFork(path);
+	readDiskImage(std::move(file), std::move(resource), image);
 }
 
 std::string partitionScheme(const DiskImage& image)

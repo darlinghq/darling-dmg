@@ -18,100 +18,44 @@ enum
 
 int adc_decompress(int in_size, uint8_t* input, int avail_size, uint8_t* output, int restartIndex, int* bytes_written)
 {
-	if (in_size == 0)
-		return 0;
-	
-	bool output_full = false;
-	bool input_short = false;
-	unsigned char *inp = input;
-	unsigned char *outp = output + restartIndex;
-	int chunk_size;
-	int offset;
+	if (in_size < 0 || avail_size < 0 || restartIndex < 0 || restartIndex > avail_size ||
+			bytes_written == nullptr || (in_size && input == nullptr) || (avail_size && output == nullptr))
+		return -1;
 
-	while (inp - input < in_size)
+	int inputPosition = 0;
+	int outputPosition = restartIndex;
+	while (inputPosition < in_size)
 	{
-		int chunk_type = adc_chunk_type(*inp);
-		switch (chunk_type)
+		const uint8_t command = input[inputPosition];
+		const int chunk_type = adc_chunk_type(command);
+		const int chunk_size = adc_chunk_size(command);
+		if (chunk_type == ADC_PLAIN)
 		{
-		case ADC_PLAIN:
-			chunk_size = adc_chunk_size(*inp);
-			if ( inp - input > in_size - (chunk_size+1) ) {
-				input_short = true;
+			if (chunk_size + 1 > in_size - inputPosition || chunk_size > avail_size - outputPosition)
 				break;
-			}
-			if (outp + chunk_size - output > avail_size)
-			{
-				output_full = true;
-				break;
-			}
-			memcpy(outp, inp + 1, chunk_size);
-			inp += chunk_size + 1;
-			outp += chunk_size;
-			break;
-
-		case ADC_2BYTE:
-			if ( inp - input > in_size - 2 ) {
-				input_short = true;
-				break;
-			}
-			chunk_size = adc_chunk_size(*inp);
-			offset = adc_chunk_offset(inp);
-			if (outp + chunk_size - output > avail_size)
-			{
-				output_full = true;
-				break;
-			}
-			if (offset == 0)
-			{
-				memset(outp, *(outp - offset - 1), chunk_size);
-				outp += chunk_size;
-				inp += 2;
-			}
-			else
-			{
-				for (int i = 0; i < chunk_size; i++)
-				{
-					memcpy(outp, outp - offset - 1, 1);
-					outp++;
-				}
-				inp += 2;
-			}
-			break;
-
-		case ADC_3BYTE:
-			if ( inp - input > in_size - 3 ) {
-				input_short = true;
-				break;
-			}
-			chunk_size = adc_chunk_size(*inp);
-			offset = adc_chunk_offset(inp);
-			if (outp + chunk_size - output > avail_size)
-			{
-				output_full = true;
-				break;
-			}
-			if (offset == 0)
-			{
-				memset(outp, *(outp - offset - 1), chunk_size);
-				outp += chunk_size;
-				inp += 3;
-			}
-			else
-			{
-				for (int i = 0; i < chunk_size; i++)
-				{
-					memcpy(outp, outp - offset - 1, 1);
-					outp++;
-				}
-				inp += 3;
-			}
-			break;
+			memcpy(output + outputPosition, input + inputPosition + 1, chunk_size);
+			inputPosition += chunk_size + 1;
+			outputPosition += chunk_size;
+			continue;
 		}
-		if (output_full || input_short)
+
+		const int headerSize = chunk_type == ADC_2BYTE ? 2 : 3;
+		if (headerSize > in_size - inputPosition)
 			break;
+		const int offset = adc_chunk_offset(input + inputPosition);
+		if (offset >= outputPosition)
+			return -1;
+		if (chunk_size > avail_size - outputPosition)
+			break;
+		for (int copied = 0; copied < chunk_size; ++copied)
+		{
+			output[outputPosition] = output[outputPosition - offset - 1];
+			++outputPosition;
+		}
+		inputPosition += headerSize;
 	}
-	*bytes_written = outp - output;
-	return inp - input;
+	*bytes_written = outputPosition;
+	return inputPosition;
 }
 
 int adc_chunk_type(char _byte)

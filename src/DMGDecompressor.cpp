@@ -276,8 +276,8 @@ int32_t DMGDecompressor_ADC::decompress(void* output, int32_t count, int64_t off
 
 		nb_input_char_used = adc_decompress(nb_read, (uint8_t*)inputBuffer, sizeof(decrompressBuffer), (uint8_t* )&decrompressBuffer[0], restartIndex, &bytes_written);
 
-		if (nb_input_char_used == 0)
-			throw io_error("nb_input_char_used == 0");
+		if (nb_input_char_used <= 0)
+			throw io_error("Invalid ADC-compressed data");
 		
 		if ( bytes_written >= offset+countLeft) {
 			memcpy(output, decrompressBuffer+offset, countLeft);

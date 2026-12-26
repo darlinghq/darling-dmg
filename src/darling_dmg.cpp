@@ -28,6 +28,8 @@
 
 extern "C" char** environ;
 
+static thread_local std::string g_openError;
+
 // Runs the FUSE file system for one attached image; see main-mount.cpp for its arguments and readiness report.
 static const char kMountHelper[] = "/usr/libexec/darling-dmg-mount";
 
@@ -74,6 +76,7 @@ static void loadLicenses(darling_dmg_image* image)
 
 static int readImage(int fd, const char* path, darling_dmg_image** out)
 {
+	g_openError.clear();
 	struct stat st;
 	if (fstat(fd, &st) != 0)
 		return errno;
@@ -84,17 +87,19 @@ static int readImage(int fd, const char* path, darling_dmg_image** out)
 	image->path = path;
 	try
 	{
-		openDiskImage(fd, image->image);
+		openDiskImage(fd, path, image->image);
 		image->volumeName = image->image.volumeName();
 		image->partitionScheme = partitionScheme(image->image);
 		loadLicenses(image.get());
 	}
-	catch (const io_error&)
+	catch (const io_error& error)
 	{
+		g_openError = error.what();
 		return EIO;
 	}
-	catch (const std::exception&)
+	catch (const std::exception& error)
 	{
+		g_openError = error.what();
 		return EFTYPE;
 	}
 
@@ -104,6 +109,7 @@ static int readImage(int fd, const char* path, darling_dmg_image** out)
 
 int darling_dmg_open(const char* path, darling_dmg_image** out)
 {
+	g_openError.clear();
 	if (out == nullptr)
 		return EINVAL;
 	*out = nullptr;
@@ -124,6 +130,7 @@ int darling_dmg_open(const char* path, darling_dmg_image** out)
 
 int darling_dmg_open_fd(int fd, darling_dmg_image** out)
 {
+	g_openError.clear();
 	if (out == nullptr)
 		return EINVAL;
 	*out = nullptr;
@@ -131,6 +138,11 @@ int darling_dmg_open_fd(int fd, darling_dmg_image** out)
 	if (fcntl(fd, F_GETPATH, path) != 0)
 		return errno;
 	return readImage(fd, path, out);
+}
+
+const char* darling_dmg_open_error_message(void)
+{
+	return g_openError.empty() ? nullptr : g_openError.c_str();
 }
 
 int darling_dmg_copy_attachment_info(darling_dmg_image* image, int* fd, struct darling_dmg_attachment_info* info)
