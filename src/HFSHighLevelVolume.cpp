@@ -5,6 +5,7 @@
 #include "HFSAttributeBTree.h"
 #include "HFSFork.h"
 #include "HFSZlibReader.h"
+#include "HFSDecmpfsReader.h"
 #include "MemoryReader.h"
 #include "ResourceFork.h"
 #include "exceptions.h"
@@ -155,7 +156,8 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 #ifdef DEBUG
 		std::cout << "Opening compressed file, compression type: " << int(hdr->compression_type) << std::endl;
 #endif
-		switch (DecmpfsCompressionType(hdr->compression_type))
+		const auto type = DecmpfsCompressionType(hdr->compression_type);
+		switch (type)
 		{
 			case DecmpfsCompressionType::UncompressedInline:
 				if (hdr->uncompressed_size > holder.size() - 16)
@@ -181,6 +183,17 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 				}
 				break;
 			}
+			case DecmpfsCompressionType::LZVNInline:
+			case DecmpfsCompressionType::RawInline:
+			case DecmpfsCompressionType::LZFSEInline:
+				file = std::make_shared<MemoryReader>(hdr->attr_bytes, holder.size() - sizeof(*hdr));
+				file = std::make_shared<HFSDecmpfsReader>(file, hdr->uncompressed_size, type);
+				break;
+			case DecmpfsCompressionType::LZVNResourceFork:
+			case DecmpfsCompressionType::RawResourceFork:
+			case DecmpfsCompressionType::LZFSEResourceFork:
+				file = std::make_shared<HFSDecmpfsReader>(this->resourceFork(ff.file), hdr->uncompressed_size, type);
+				break;
 			default: {
 				char msg[128];
 				snprintf(msg, sizeof(msg), "Unknown compression type: %u", (unsigned int)hdr->compression_type);
