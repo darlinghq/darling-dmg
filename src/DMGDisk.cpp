@@ -1,5 +1,7 @@
 #include "DMGDisk.h"
+#include <algorithm>
 #include <stdexcept>
+#include <unistd.h>
 #include "be.h"
 #include <iostream>
 #include <cstring>
@@ -12,13 +14,23 @@
 #include "SubReader.h"
 #include "exceptions.h"
 
-// 32 MB of decompressed blocks. A mounted image stays mounted for long, with the page cache of the system above it, which
-// keeps what files contain and gives memory back when it is needed; this memory is only given back at the unmount. So it
-// only has to hold on to the compressed runs being read.
-static const size_t CACHED_BLOCKS = 8000;
+size_t DMGDisk::cachedBlocks(uint64_t memory)
+{
+	// 1/128 of the memory of the machine, between 32 and 160 MB: a mounted image keeps its cache until it is unmounted,
+	// unlike the page cache above it. A smaller cache makes the first read of a file slower, as compressed
+	// runs are expanded again; what was read once comes from the page cache. 32 MB hold on to the runs being read.
+	const uint64_t blocks = memory / 128 / CacheZone::BLOCK_SIZE;
+	return size_t(std::min<uint64_t>(std::max<uint64_t>(blocks, 8000), 40000));
+}
+
+static uint64_t physicalMemory()
+{
+	const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
+	return pages > 0 && pageSize > 0 ? uint64_t(pages) * uint64_t(pageSize) : UINT64_MAX; // unknown: the full size
+}
 
 DMGDisk::DMGDisk(std::shared_ptr<Reader> reader)
-	: m_reader(reader), m_zone(CACHED_BLOCKS)
+	: m_reader(reader), m_zone(cachedBlocks(physicalMemory()))
 {
 	uint64_t offset = m_reader->length();
 
