@@ -13,6 +13,7 @@ endif ()
 
 set(dmg_sources
 	src/unichar.cpp
+	src/MacRoman.cpp
 	src/Reader.cpp
 	src/FileReader.cpp
 	src/HFSVolume.cpp
@@ -43,6 +44,8 @@ set(dmg_sources
 	src/ClassicHFSBTree.cpp
 	src/ClassicHFSStorage.cpp
 	src/ClassicHFSVolume.cpp
+	src/MFSStorage.cpp
+	src/MFSVolume.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
@@ -151,6 +154,11 @@ if (WITH_DMG_TESTS)
 	add_test(NAME ClassicHFSReadPathTest COMMAND ClassicHFSReadPathTest
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz"
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
+
+	add_executable(MFSReadPathTest test/test-mfs-read-path.cpp)
+	target_include_directories(MFSReadPathTest PRIVATE src)
+	target_link_libraries(MFSReadPathTest dmg)
+	add_test(NAME MFSReadPathTest COMMAND MFSReadPathTest)
 
 	add_test(NAME MissingImageTest COMMAND darling-dmg no-such-image.dmg mount-point)
 	set_tests_properties(MissingImageTest PROPERTIES

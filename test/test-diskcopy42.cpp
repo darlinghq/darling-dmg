@@ -127,7 +127,7 @@ void run(const Bytes& hfs)
 	const std::string unsupported = "Unsupported file format";
 	const std::string truncated = "Truncated DiskCopy 4.2 image";
 	const std::string mismatch = "DiskCopy 4.2 data checksum mismatch";
-	const std::string noHFS = "No HFS volume in DiskCopy 4.2 image";
+	const std::string noVolume = "No supported volume in DiskCopy 4.2 image";
 
 	Bytes bad = good;
 	bad[MagicAt] = 0;
@@ -158,13 +158,13 @@ void run(const Bytes& hfs)
 	bad.back() ^= 1;
 	expectError<io_error>(bad, mismatch, "damaged data");
 
-	// An MFS volume (signature 0xD2D7 where HFS has its own) and a disk with no filesystem at all.
+	// A damaged MFS header (only its signature) and a disk with no filesystem at all.
 	Bytes other(400 * 1024);
-	expectError<function_not_implemented_error>(wrap(other), noHFS, "blank disk");
+	expectError<function_not_implemented_error>(wrap(other), noVolume, "blank disk");
 	other[1024] = 0xd2;
 	other[1025] = 0xd7;
-	expectError<function_not_implemented_error>(wrap(other), noHFS, "MFS");
-	expectError<function_not_implemented_error>(wrap(Bytes(512)), noHFS, "one sector");
+	expectError<io_error>(wrap(other), "Invalid MFS volume name length", "damaged MFS");
+	expectError<function_not_implemented_error>(wrap(Bytes(512)), noVolume, "one sector");
 
 	// Worked by hand: one non-zero word, the last of a sector, is added and then rotated once.
 	Bytes vector(512);
@@ -172,7 +172,7 @@ void run(const Bytes& hfs)
 	vector[511] = 2;
 	Bytes known = wrap(vector);
 	put32(known, ChecksumAt, 0x00000081);
-	expectError<function_not_implemented_error>(known, noHFS, "known checksum");
+	expectError<function_not_implemented_error>(known, noVolume, "known checksum");
 }
 }
 

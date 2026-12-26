@@ -135,7 +135,7 @@ void showHelp(const char* argv0)
 {
 	std::cerr << "Usage: " << argv0 << " <file> <mount-point> [fuse args]\n\n";
 	std::cerr << ".DMG files and raw disk images can be mounted.\n";
-	std::cerr << argv0 << " mounts HFS, HFS+, HFSX, ISO 9660, and APFS (when enabled).\n";
+	std::cerr << argv0 << " mounts MFS, HFS, HFS+, HFSX, ISO 9660, and APFS (when enabled).\n";
 }
 
 

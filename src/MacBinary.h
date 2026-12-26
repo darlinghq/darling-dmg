@@ -37,6 +37,8 @@ public:
 
 	Reader* getDataFork();
 	Reader* getResourceFork();
+	std::shared_ptr<Reader> dataFork();
+	std::shared_ptr<Reader> resourceFork();
 
 	static bool isMacBinary(Reader* reader);
 private:
