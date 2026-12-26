@@ -310,6 +310,16 @@ int hfs_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t offse
 		for (auto it = contents.begin(); it != contents.end(); it++)
 		{
 #ifdef DARLING
+			// A directory listing on macOS names no resource fork as a file of its own. The volume lists
+			// "<file>#..namedfork#rsrc" next to each file that has one; the path still opens, it is only not listed.
+			static const std::string forkSuffix = "#..namedfork#rsrc";
+			const std::string& name = it->first;
+			if (name.size() > forkSuffix.size()
+					&& name.compare(name.size() - forkSuffix.size(), forkSuffix.size(), forkSuffix) == 0
+					&& contents.count(name.substr(0, name.size() - forkSuffix.size())))
+				continue;
+#endif
+#ifdef DARLING
 			// The filler belongs to the host libfuse and reads Linux stat fields.
 			struct linux_stat linuxEntry = {};
 			bsd_stat_to_linux_stat(&it->second, &linuxEntry);

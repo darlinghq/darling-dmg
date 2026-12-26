@@ -65,7 +65,7 @@ darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 
 ### Accessing resource forks
 
-MFS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`.
+MFS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`. The Linux build lists these paths in their directory; a mount made under Darling does not, as a directory listing on macOS does not name forks.
 
 For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an on-demand AppleDouble companion at `/original/._filename`. This requires Darling's AppleDouble xattr fallback. If that path already belongs to a catalog entry or exceeds the filesystem's filename limit, use the literal resource fork path.
 
