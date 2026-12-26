@@ -12,8 +12,13 @@
 #include "SubReader.h"
 #include "exceptions.h"
 
+// 32 MB of decompressed blocks. A mounted image stays mounted for long, with the page cache of the system above it, which
+// keeps what files contain and gives memory back when it is needed; this memory is only given back at the unmount. So it
+// only has to hold on to the compressed runs being read.
+static const size_t CACHED_BLOCKS = 8000;
+
 DMGDisk::DMGDisk(std::shared_ptr<Reader> reader)
-	: m_reader(reader), m_zone(40000)
+	: m_reader(reader), m_zone(CACHED_BLOCKS)
 {
 	uint64_t offset = m_reader->length();
 
