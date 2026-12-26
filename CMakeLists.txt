@@ -155,6 +155,11 @@ if (WITH_DMG_TESTS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz"
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs-fragmented.img.gz")
 
+	add_executable(MFSReadPathTest test/test-mfs-read-path.cpp)
+	target_include_directories(MFSReadPathTest PRIVATE src)
+	target_link_libraries(MFSReadPathTest dmg)
+	add_test(NAME MFSReadPathTest COMMAND MFSReadPathTest)
+
 	add_test(NAME MissingImageTest COMMAND darling-dmg no-such-image.dmg mount-point)
 	set_tests_properties(MissingImageTest PROPERTIES
 		PASS_REGULAR_EXPRESSION "no-such-image.dmg: No such file or directory"
