@@ -30,6 +30,8 @@ public:
 	bool resource(const std::string& type, int id, std::vector<uint8_t>& data);
 private:
 	void loadKoly(const UDIFResourceFile& koly);
+	// Older images have no XML property list: the block tables are resources of a resource fork in the image
+	void loadResourceFork(const UDIFResourceFile& koly);
 	bool loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetPtr nodes);
 	static bool parseNameAndType(const std::string& nameAndType, std::string& name, std::string& type);
 	static bool base64Decode(const std::string& input, std::vector<uint8_t>& output);

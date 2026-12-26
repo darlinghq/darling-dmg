@@ -32,6 +32,7 @@ struct HFSResourceMapHeader
 	uint16_t reserved3;
 	uint16_t attributes;
 	uint16_t listOffset; // offset to HFSResourceList from the start of HFSResourceMapHeader
+	uint16_t nameListOffset; // offset to the resource names (pascal strings) from the start of HFSResourceMapHeader
 };
 
 struct HFSResourceListItem
@@ -51,8 +52,8 @@ struct HFSResourcePointer
 {
 	uint16_t resourceId; // 0xffff for cmpfs
 	uint16_t offsetName;
-	uint32_t dataOffset; // offset to HFSResourceHeader from added to HFSResourceForkHeader::dataOffset
-	uint16_t reserved;
+	uint32_t attributesAndDataOffset; // attributes in the top byte; the rest is added to HFSResourceForkHeader::dataOffset
+	uint32_t handle;
 };
 
 #pragma pack()

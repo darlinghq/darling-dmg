@@ -39,13 +39,15 @@ void ResourceFork::loadResources()
 		throw std::runtime_error("Short read of resource fork map header");
 	
 	mapHeader.listOffset = be(mapHeader.listOffset);
+	mapHeader.nameListOffset = be(mapHeader.nameListOffset);
 	
 	if (m_reader->read(&listHeader, sizeof(listHeader), header.mapOffset + mapHeader.listOffset) != sizeof(listHeader))
 		throw std::runtime_error("Short read of resource fork map list");
 	
 	listHeader.count = be(listHeader.count);
 	
-	int pos = header.mapOffset + mapHeader.listOffset + offsetof(HFSResourceList, items);
+	const int typeList = header.mapOffset + mapHeader.listOffset;
+	int pos = typeList + offsetof(HFSResourceList, items);
 	for (int i = 0; i < listHeader.count+1; i++)
 	{
 		HFSResourceListItem item;
@@ -61,7 +63,7 @@ void ResourceFork::loadResources()
 		
 		ptrs.reset(new HFSResourcePointer[item.count+1]);
 		
-		if (m_reader->read(ptrs.get(), sizeof(HFSResourcePointer) * (item.count+1), offset + item.offset) != sizeof(HFSResourcePointer) * (item.count+1))
+		if (m_reader->read(ptrs.get(), sizeof(HFSResourcePointer) * (item.count+1), typeList + item.offset) != sizeof(HFSResourcePointer) * (item.count+1))
 			throw std::runtime_error("Short read of HFSResourcePointers");
 		
 		for (int j = 0; j < item.count+1; j++)
@@ -70,7 +72,19 @@ void ResourceFork::loadResources()
 			Resource res = { item.type, be(ptrs[j].resourceId) };
 			ResourceLocation loc;
 			
-			loc.offset = header.dataOffset + be(ptrs[j].dataOffset);
+			loc.offset = header.dataOffset + (be(ptrs[j].attributesAndDataOffset) & 0xffffff);
+
+			const uint16_t nameOffset = be(ptrs[j].offsetName);
+			if (nameOffset != 0xffff)
+			{
+				const uint64_t at = uint64_t(header.mapOffset) + mapHeader.nameListOffset + nameOffset;
+				uint8_t length;
+				if (m_reader->read(&length, 1, at) != 1)
+					throw std::runtime_error("Short read of a resource name");
+				loc.name.resize(length);
+				if (length && m_reader->read(&loc.name[0], length, at + 1) != length)
+					throw std::runtime_error("Short read of a resource name");
+			}
 			
 			if (m_reader->read(&hdr, sizeof(hdr), loc.offset) != sizeof(hdr))
 				throw std::runtime_error("Short read of HFSResourceHeader");
@@ -92,4 +106,22 @@ std::shared_ptr<Reader> ResourceFork::getResource(uint32_t resourceType, uint16_
 		return nullptr;
 	else
 		return std::shared_ptr<Reader>(new SubReader(m_reader, it->second.offset, it->second.length));
+}
+
+std::shared_ptr<Reader> ResourceFork::getFirstResource(uint32_t resourceType)
+{
+	auto it = m_resources.lower_bound({ resourceType, 0 });
+
+	if (it == m_resources.end() || it->first.type != resourceType)
+		return nullptr;
+	return std::shared_ptr<Reader>(new SubReader(m_reader, it->second.offset, it->second.length));
+}
+
+std::vector<ResourceFork::Entry> ResourceFork::entries()
+{
+	std::vector<Entry> result;
+
+	for (const auto& r : m_resources)
+		result.push_back({ r.first.type, r.first.id, r.second.name, getResource(r.first.type, r.first.id) });
+	return result;
 }

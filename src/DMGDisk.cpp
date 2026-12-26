@@ -12,6 +12,7 @@
 #include "GPTDisk.h"
 #include "CachedReader.h"
 #include "SubReader.h"
+#include "ResourceFork.h"
 #include "exceptions.h"
 
 size_t DMGDisk::cachedBlocks(uint64_t memory)
@@ -73,10 +74,15 @@ void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 	offset = be(koly.fUDIFXMLOffset);
 	length = be(koly.fUDIFXMLLength);
 
-	xmlData.reset(new char[length]);
-	m_reader->read(xmlData.get(), length, offset);
+	if (length == 0 && koly.fUDIFRsrcForkLength != 0)
+		loadResourceFork(koly);
+	else
+	{
+		xmlData.reset(new char[length]);
+		m_reader->read(xmlData.get(), length, offset);
 
-	m_kolyXML = xmlParseMemory(xmlData.get(), length);
+		m_kolyXML = xmlParseMemory(xmlData.get(), length);
+	}
 
 //#if 0 // Asian copies of OS X put crap UTF characters into XML data making type/name parsing unreliable
 	xpathContext = xmlXPathNewContext(m_kolyXML);
@@ -122,6 +128,91 @@ void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 		}	
 	}
 //#endif
+}
+
+static std::string base64Encode(const std::vector<uint8_t>& data)
+{
+	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string result;
+
+	for (size_t i = 0; i < data.size(); i += 3)
+	{
+		uint32_t bits = data[i] << 16;
+		if (i + 1 < data.size())
+			bits |= data[i + 1] << 8;
+		if (i + 2 < data.size())
+			bits |= data[i + 2];
+		result += digits[(bits >> 18) & 63];
+		result += digits[(bits >> 12) & 63];
+		result += i + 1 < data.size() ? digits[(bits >> 6) & 63] : '=';
+		result += i + 2 < data.size() ? digits[bits & 63] : '=';
+	}
+	return result;
+}
+
+// Resource types and names are Mac OS Roman; the block tables' names are ASCII, and anything else becomes '?'
+static std::string asciiOnly(const std::string& text)
+{
+	std::string result = text;
+
+	for (char& c : result)
+	{
+		if (c < ' ' || c > '~')
+			c = '?';
+	}
+	return result;
+}
+
+// Turns the resource fork into the "resource-fork" dictionary that a newer image has as its XML property list
+void DMGDisk::loadResourceFork(const UDIFResourceFile& koly)
+{
+	const uint64_t offset = be(koly.fUDIFRsrcForkOffset), length = be(koly.fUDIFRsrcForkLength);
+
+	if (offset > m_reader->length() || length > m_reader->length() - offset)
+		throw io_error("The resource fork of the image is outside of the file");
+
+	ResourceFork fork(std::make_shared<SubReader>(m_reader, offset, length));
+	auto text = [](xmlNodePtr parent, const char* element, const std::string& content) {
+		return xmlNewTextChild(parent, nullptr, BAD_CAST element, BAD_CAST content.c_str());
+	};
+
+	m_kolyXML = xmlNewDoc(BAD_CAST "1.0");
+	xmlNodePtr plist = xmlNewNode(nullptr, BAD_CAST "plist");
+	xmlDocSetRootElement(m_kolyXML, plist);
+	xmlNodePtr root = xmlNewChild(plist, nullptr, BAD_CAST "dict", nullptr);
+	text(root, "key", "resource-fork");
+	xmlNodePtr types = xmlNewChild(root, nullptr, BAD_CAST "dict", nullptr);
+	xmlNodePtr array = nullptr;
+	uint32_t type = 0;
+
+	for (const ResourceFork::Entry& entry : fork.entries())
+	{
+		if (!array || entry.type != type)
+		{
+			type = entry.type;
+			const char name[] = { char(type >> 24), char(type >> 16), char(type >> 8), char(type) };
+			text(types, "key", asciiOnly(std::string(name, 4)));
+			array = xmlNewChild(types, nullptr, BAD_CAST "array", nullptr);
+		}
+
+		if (!entry.data)
+			throw io_error("Cannot read a resource of the image");
+		// a length beyond the fork is a damaged image, not a reason to allocate it
+		if (entry.data->length() > length)
+			throw io_error("A resource of the image is longer than its resource fork");
+
+		std::vector<uint8_t> data(entry.data->length());
+		if (!data.empty() && entry.data->read(data.data(), data.size(), 0) != int32_t(data.size()))
+			throw io_error("Short read of a resource of the image");
+
+		xmlNodePtr dict = xmlNewChild(array, nullptr, BAD_CAST "dict", nullptr);
+		text(dict, "key", "Data");
+		text(dict, "data", base64Encode(data));
+		text(dict, "key", "ID");
+		text(dict, "string", std::to_string(int16_t(entry.id)));
+		text(dict, "key", "Name");
+		text(dict, "string", asciiOnly(entry.name));
+	}
 }
 
 bool DMGDisk::loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetPtr nodes)
