@@ -23,6 +23,10 @@ typedef struct darling_dmg_image darling_dmg_image;
 int darling_dmg_open(const char* path, darling_dmg_image** out);
 /* Opens the same regular file described by fd, without reopening its name. */
 int darling_dmg_open_fd(int fd, darling_dmg_image** out);
+
+/* The parser's explanation for the last failed open in this thread, or null.
+ * The pointer remains valid until this thread calls an open function again. */
+const char* darling_dmg_open_error_message(void);
 void darling_dmg_close(darling_dmg_image* image);
 
 struct darling_dmg_attachment_info {

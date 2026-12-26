@@ -257,7 +257,12 @@ static int doAttach(int argc, char** argv)
 	if (err != 0)
 	{
 		if (!quiet)
+		{
 			std::cerr << "hdiutil: attach failed - " << (err == EFTYPE ? "image not recognized" : strerror(err)) << std::endl;
+			const char* detail = darling_dmg_open_error_message();
+			if (detail != nullptr)
+				std::cerr << detail << std::endl;
+		}
 		return 1;
 	}
 

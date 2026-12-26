@@ -52,6 +52,20 @@ void expectIOError(Test test, const char* message)
 	}
 }
 
+template <typename Test>
+void expectIOErrorMessage(Test test, const char* expected, const char* message)
+{
+	try
+	{
+		test();
+		check(false, message);
+	}
+	catch (const io_error& error)
+	{
+		check(std::strcmp(error.what(), expected) == 0, message);
+	}
+}
+
 void put16(uint8_t* position, uint16_t value)
 {
 	value = htobe16(value);
@@ -90,6 +104,7 @@ std::vector<uint8_t> volumeBytes(std::initializer_list<OverflowRecord> extents)
 	std::vector<uint8_t> image(allocationBase + totalBlocks * blockSize, 0);
 	HFSMasterDirectoryBlock mdb{};
 	mdb.drSigWord = htobe16(HFS_SIGNATURE);
+	mdb.drVBMSt = htobe16(3);
 	mdb.drAlBlkSiz = htobe32(blockSize);
 	mdb.drAlBlSt = htobe16(allocationBase / nodeSize);
 	mdb.drNmAlBlks = htobe16(totalBlocks);
@@ -103,6 +118,8 @@ std::vector<uint8_t> volumeBytes(std::initializer_list<OverflowRecord> extents)
 	mdb.drCTExtRec[1] = {htobe16(4), htobe16(1)};
 	mdb.drCTExtRec[2] = {htobe16(6), htobe16(1)};
 	std::memcpy(image.data() + mdbOffset, &mdb, sizeof(mdb));
+	for (uint16_t block = 0; block < 20; ++block)
+		image[3 * nodeSize + block / 8] |= 0x80 >> (block % 8);
 
 	for (uint16_t block = 1; block < totalBlocks; ++block)
 	{
@@ -253,8 +270,18 @@ void testInvalidGeometryAndShortReads()
 	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drFreeBks), totalBlocks + 1);
 	expectIOError([&] { Storage storage(std::make_shared<MemoryReader>(image)); }, "free block count exceeds volume size");
 	image = volumeBytes({});
+	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drVBMSt), 0xffff);
+	Storage completeWithUnusualBitmap(std::make_shared<MemoryReader>(image));
+	check(completeWithUnusualBitmap.totalBlocks() == totalBlocks,
+		"complete volume does not need its bitmap to validate a missing tail");
+	image = volumeBytes({});
+	image.resize(allocationBase + 20 * blockSize);
+	Storage shortened(std::make_shared<MemoryReader>(image));
+	check(shortened.totalBlocks() == totalBlocks, "unused tail and alternate MDB may be absent");
 	image.pop_back();
-	expectIOError([&] { Storage storage(std::make_shared<MemoryReader>(image)); }, "allocation region beyond backing reader");
+	expectIOErrorMessage([&] { Storage storage(std::make_shared<MemoryReader>(image)); },
+		"Classic HFS image is shorter than an allocated block; it may be a Disk Copy image whose resource fork is missing",
+		"short image explains the missing Disk Copy resource fork");
 	image = volumeBytes({});
 	put32(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drXTFlSize), blockSize + 512);
 	expectIOError([&] { Storage storage(std::make_shared<MemoryReader>(image)); }, "overflow tree needs extents beyond the MDB");
@@ -268,17 +295,18 @@ void testInvalidGeometryAndShortReads()
 class SparseReader : public MemoryReader
 {
 public:
+	static constexpr uint32_t largeAllocationBase = 19 * nodeSize;
 	static constexpr uint32_t allocationBlockSize = 131072;
 	static constexpr uint32_t allocationBlockCount = 65535;
 	static constexpr uint32_t startBlock = 32768;
 	static constexpr uint64_t seekOffset = 0x90001234;
-	static constexpr uint64_t physicalOffset = allocationBase + uint64_t(startBlock) * allocationBlockSize + seekOffset;
+	static constexpr uint64_t physicalOffset = largeAllocationBase + uint64_t(startBlock) * allocationBlockSize + seekOffset;
 
 	explicit SparseReader(std::vector<uint8_t> image) : MemoryReader(std::move(image)) {}
 
 	uint64_t length() override
 	{
-		return allocationBase + uint64_t(allocationBlockCount) * allocationBlockSize;
+		return largeAllocationBase + uint64_t(allocationBlockCount) * allocationBlockSize;
 	}
 
 	int32_t read(void* buffer, int32_t count, uint64_t offset) override
@@ -294,15 +322,51 @@ public:
 
 void testLargeOffsets()
 {
-	auto image = volumeBytes({});
+	auto source = volumeBytes({});
+	std::vector<uint8_t> image(SparseReader::largeAllocationBase + blockSize);
+	std::copy_n(source.begin(), mdbOffset + sizeof(HFSMasterDirectoryBlock), image.begin());
+	std::copy_n(source.begin() + allocationBase, blockSize,
+		image.begin() + SparseReader::largeAllocationBase);
 	put32(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drAlBlkSiz), SparseReader::allocationBlockSize);
 	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drNmAlBlks), SparseReader::allocationBlockCount);
+	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drAlBlSt),
+		SparseReader::largeAllocationBase / nodeSize);
 	Storage storage(std::make_shared<SparseReader>(std::move(image)));
 	const uint32_t length = 20000 * SparseReader::allocationBlockSize;
 	const ForkInfo fork{length, length, {{{SparseReader::startBlock, 20000}}}};
 	auto file = storage.openFork(20, false, fork);
 	uint8_t byte = 0;
 	check(file->read(&byte, 1, SparseReader::seekOffset) == 1 && byte == 42, "large logical and physical read offsets");
+}
+
+void testUnsigned512ByteBlocksAndShortTail()
+{
+	constexpr uint16_t blocks = 38897;
+	constexpr uint32_t base = 13 * nodeSize;
+	auto source = volumeBytes({});
+	std::vector<uint8_t> image(base + nodeSize);
+	std::copy_n(source.begin(), mdbOffset + sizeof(HFSMasterDirectoryBlock), image.begin());
+	std::copy_n(source.begin() + allocationBase, nodeSize, image.begin() + base);
+	put32(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drAlBlkSiz), nodeSize);
+	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drNmAlBlks), blocks);
+	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drFreeBks), blocks - 1);
+	put16(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drAlBlSt), base / nodeSize);
+	put32(image.data() + mdbOffset + offsetof(HFSMasterDirectoryBlock, drXTFlSize), nodeSize);
+	put32(image.data() + base + 36, 1);
+	put32(image.data() + base + 40, 0);
+	std::fill(image.begin() + 3 * nodeSize, image.begin() + base, 0);
+	image[3 * nodeSize] = 0x80;
+
+	Storage storage(std::make_shared<MemoryReader>(image));
+	check(storage.totalBlocks() == blocks && storage.blockSize() == nodeSize,
+		"unsigned classic HFS block count with 512-byte allocation blocks");
+
+	image[3 * nodeSize] = 0;
+	const uint32_t last = blocks - 1;
+	image[3 * nodeSize + last / 8] |= 0x80 >> (last % 8);
+	expectIOErrorMessage([&] { Storage missing(std::make_shared<MemoryReader>(image)); },
+		"Classic HFS image is shorter than an allocated block; it may be a Disk Copy image whose resource fork is missing",
+		"allocated block beyond a short raw image is explained");
 }
 }
 
@@ -314,6 +378,7 @@ int main()
 		testInvalidExtents();
 		testInvalidGeometryAndShortReads();
 		testLargeOffsets();
+		testUnsigned512ByteBlocksAndShortTail();
 	}
 	catch (const std::exception& error)
 	{

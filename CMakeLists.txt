@@ -37,6 +37,8 @@ set(dmg_sources
 	
 	src/MacBinary.cpp
 	src/ResourceFork.cpp
+	src/ImageResourceFork.cpp
+	src/NDIFReader.cpp
 	src/CacheZone.cpp
 	src/CachedReader.cpp
 
@@ -148,6 +150,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DiskCopy42Test dmg)
 	add_test(NAME DiskCopy42Test COMMAND DiskCopy42Test
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
+	add_executable(NDIFTest test/test-ndif.cpp)
+	target_include_directories(NDIFTest PRIVATE src)
+	target_link_libraries(NDIFTest dmg)
+	add_test(NAME NDIFTest COMMAND NDIFTest)
 
 	add_executable(ClassicHFSReadPathTest test/test-classic-hfs-read-path.cpp)
 	target_include_directories(ClassicHFSReadPathTest PRIVATE src)

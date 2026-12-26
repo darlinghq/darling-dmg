@@ -6,7 +6,9 @@
  * resource names.
  */
 #include "DMGDisk.h"
+#include "ResourceFork.h"
 #include "be.h"
+#include "exceptions.h"
 #include "MemoryReader.h"
 #include <cstdio>
 #include <cstring>
@@ -24,6 +26,13 @@ struct Res
 
 static void put16(std::vector<uint8_t>& v, uint32_t x) { v.push_back(x >> 8); v.push_back(x); }
 static void put32(std::vector<uint8_t>& v, uint32_t x) { put16(v, x >> 16); put16(v, x); }
+static void set16(std::vector<uint8_t>& v, size_t at, uint16_t x) { v.at(at) = x >> 8; v.at(at + 1) = x; }
+static void set32(std::vector<uint8_t>& v, size_t at, uint32_t x) { set16(v, at, x >> 16); set16(v, at + 2, x); }
+static uint32_t get32(const std::vector<uint8_t>& v, size_t at)
+{
+	return uint32_t(v.at(at)) << 24 | uint32_t(v.at(at + 1)) << 16 |
+		uint32_t(v.at(at + 2)) << 8 | v.at(at + 3);
+}
 
 // Inside Macintosh: More Macintosh Toolbox, 1-121: header, resource data, map (type list, reference lists, names).
 // Each entry of `resources` has a type of its own.
@@ -69,6 +78,60 @@ static std::vector<uint8_t> resourceFork(const std::vector<Res>& resources)
 	return fork;
 }
 
+static bool readsAs(const std::shared_ptr<Reader>& reader, const std::vector<uint8_t>& expected)
+{
+	if (!reader || reader->length() != expected.size())
+		return false;
+	std::vector<uint8_t> actual(expected.size());
+	return reader->read(actual.data(), actual.size(), 0) == int32_t(actual.size()) && actual == expected;
+}
+
+static int checkResourceForkCompatibility()
+{
+	int failures = 0;
+	const uint32_t text = 0x54455854;
+	const std::vector<uint8_t> duplicate = resourceFork({
+		{ "TEXT", 7, "first", { 'o', 'n', 'e' } },
+		{ "TEXT", 7, "second", { 't', 'w', 'o' } }
+	});
+	ResourceFork duplicates(std::make_shared<MemoryReader>(duplicate));
+	if (!readsAs(duplicates.getResource(text, 7), { 'o', 'n', 'e' }))
+	{
+		fprintf(stderr, "FAIL duplicate resource did not keep the first entry\n");
+		++failures;
+	}
+
+	auto deferredError = [&](std::vector<uint8_t> fork, bool badName, const char* description) {
+		const size_t typeList = get32(fork, 4) + 28;
+		const size_t reference = typeList + 10;
+		if (badName)
+			set16(fork, reference + 2, 0xfffe);
+		else
+			set32(fork, reference + 4, 0x00ffffff);
+		try
+		{
+			ResourceFork resources(std::make_shared<MemoryReader>(fork));
+			try
+			{
+				resources.getResource(text, 1);
+				fprintf(stderr, "FAIL %s was accepted when requested\n", description);
+				++failures;
+			}
+			catch (const io_error&)
+			{
+			}
+		}
+		catch (const std::exception& error)
+		{
+			fprintf(stderr, "FAIL %s rejected the whole fork: %s\n", description, error.what());
+			++failures;
+		}
+	};
+	deferredError(resourceFork({ { "TEXT", 1, "", { 'x' } } }), false, "bad resource data");
+	deferredError(resourceFork({ { "TEXT", 1, "name", { 'x' } } }), true, "bad resource name");
+	return failures;
+}
+
 int main()
 {
 	std::vector<uint8_t> file(8 * 512, 0);
@@ -89,7 +152,7 @@ int main()
 	table->runs[1].sectorStart = htobe64(8);
 
 	const std::vector<uint8_t> fork = resourceFork({ { "blkx", 0, "Single Volume (Apple_HFS : 0)", blkx },
-		{ "TEXT", -1, "", { 'h', 'i' } } });
+		{ "TEXT", -1, "", { 'h', 'i' } }, { "TEXT", -1, "duplicate", { 'n', 'o' } } });
 
 	UDIFResourceFile koly;
 	memset(&koly, 0, sizeof(koly));
@@ -105,6 +168,7 @@ int main()
 	memcpy(&file[file.size() - 512], &koly, sizeof(koly));
 
 	int failures = 0;
+	failures += checkResourceForkCompatibility();
 	try
 	{
 		DMGDisk disk(std::make_shared<MemoryReader>(file.data(), file.size()));

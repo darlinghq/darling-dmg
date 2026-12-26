@@ -22,6 +22,9 @@ struct DiskImage
 // image this code reads or has no supported volume, and the reader exceptions for damaged images.
 void openDiskImage(const char* path, DiskImage& image);
 void openDiskImage(int fd, DiskImage& image);
+// Reopens an inherited data-fork descriptor while using path only to find its
+// extended-attribute or AppleDouble resource fork.
+void openDiskImage(int fd, const char* path, DiskImage& image);
 
 // The partition scheme of the image's whole disk, named as macOS's hdiutil names it: "GUID_partition_scheme",
 // "Apple_partition_scheme", or "" if the image has no partition map (its volume is the whole disk).

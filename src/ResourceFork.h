@@ -38,9 +38,10 @@ private:
 	};
 	struct ResourceLocation
 	{
-		uint64_t offset;
-		uint32_t length;
+		uint64_t offset = 0;
+		uint32_t length = 0;
 		std::string name;
+		std::string error;
 	};
 	friend bool operator<(const ResourceFork::Resource& t, const ResourceFork::Resource& that);
 	
