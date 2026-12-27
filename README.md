@@ -43,6 +43,10 @@ Read only access only.
 
 Clone recursively to include the APFS reader, or run `git submodule update --init --recursive` before configuring. CMake enables APFS when the bundled source is present on the first configure. For an existing build that has APFS disabled, run `cmake -U APFS_FUSE_SOURCE_DIR -S . -B build` to rediscover the source. Set `APFS_FUSE_SOURCE_DIR` to an external apfs-fuse source directory to use that version, or set it to an empty string to disable APFS.
 
+HFS+ and HFSX files using LZBITMAP (decmpfs types 13 and 14) require the APFS reader for its decoder.
+Apple-framed LZ4 (types 15 and 16) is available only inside Darling, through its libcompression.
+Standalone builds do not require libcompression.
+
 On Fedora (and derivatives):
 
 ```bash

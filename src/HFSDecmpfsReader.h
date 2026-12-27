@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-// Types 7-12 use either one inline block or a fork with a flat offset table.
+// Types 7-16 use either one inline block or a fork with a flat offset table.
 class HFSDecmpfsReader final : public Reader
 {
 public:

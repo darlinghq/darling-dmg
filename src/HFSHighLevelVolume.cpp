@@ -186,12 +186,16 @@ std::shared_ptr<Reader> HFSHighLevelVolume::openPath(const std::string& path)
 			case DecmpfsCompressionType::LZVNInline:
 			case DecmpfsCompressionType::RawInline:
 			case DecmpfsCompressionType::LZFSEInline:
+			case DecmpfsCompressionType::LZBitmapInline:
+			case DecmpfsCompressionType::LZ4Inline:
 				file = std::make_shared<MemoryReader>(hdr->attr_bytes, holder.size() - sizeof(*hdr));
 				file = std::make_shared<HFSDecmpfsReader>(file, hdr->uncompressed_size, type);
 				break;
 			case DecmpfsCompressionType::LZVNResourceFork:
 			case DecmpfsCompressionType::RawResourceFork:
 			case DecmpfsCompressionType::LZFSEResourceFork:
+			case DecmpfsCompressionType::LZBitmapResourceFork:
+			case DecmpfsCompressionType::LZ4ResourceFork:
 				file = std::make_shared<HFSDecmpfsReader>(this->resourceFork(ff.file), hdr->uncompressed_size, type);
 				break;
 			default: {

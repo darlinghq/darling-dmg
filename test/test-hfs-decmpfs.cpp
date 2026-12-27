@@ -93,8 +93,65 @@ static void checkStoredInline(Type type, uint8_t marker, size_t size)
 	check(std::equal(out.begin(), out.end(), data.begin() + 1));
 }
 
+#ifdef DARLING_DMG_APFS
+static void checkBitmap()
+{
+	// macOS 27.3.1 COMPRESSION_LZBITMAP on 400 copies of 42. The final run
+	// covers padding in addition to the 50 tokens needed for the data.
+	Bytes stream = {'Z','B','M',9, 44,0,0, 144,1,0, 23,0,0, 23,0,0, 23,0,0,
+		42,42,42,42,42,42,42,42, 0x34,0xff,0xff,6, 0,0xfc,3};
+	stream.resize(48);
+	stream.insert(stream.end(), {6,0,0,0,0,0});
+	HFSDecmpfsReader reader(std::make_shared<MemoryReader>(stream), 400, Type::LZBitmapInline);
+	Bytes out(400);
+	check(reader.read(out.data(), out.size(), 0) == 400 && out == Bytes(400, 42));
+	reject(Type::LZBitmapInline, 399, stream);
+	Bytes bad = stream;
+	bad[10] = 14; // distance stream overlaps the chunk header
+	reject(Type::LZBitmapInline, 400, bad);
+	bad = stream;
+	bad[4] = 45; // token stream overlaps the terminator
+	reject(Type::LZBitmapInline, 400, bad);
+	stream.pop_back();
+	reject(Type::LZBitmapInline, 400, stream);
+
+	// A full ZBM stream can be larger than a 0xff stored block.
+	Bytes first = {'Z','B','M',9};
+	for (int i = 0; i < 2; ++i)
+	{
+		first.insert(first.end(), {6,128,0, 0,128,0});
+		first.insert(first.end(), 32768, 42);
+	}
+	first.insert(first.end(), {6,0,0,0,0,0});
+	checkPair(Type::LZBitmapInline, Type::LZBitmapResourceFork, first, {0xff, 1, 2, 3});
+}
+#endif
+
+static void checkUnavailable(Type type)
+{
+	try
+	{
+		HFSDecmpfsReader file(std::make_shared<MemoryReader>(Bytes{}), 0, type);
+	}
+	catch (const function_not_implemented_error&)
+	{
+		return;
+	}
+	throw std::runtime_error("Missing decoder accepted");
+}
+
 int main()
 {
+#ifdef DARLING_DMG_APFS
+	checkBitmap();
+#else
+	checkUnavailable(Type::LZBitmapInline);
+	checkUnavailable(Type::LZBitmapResourceFork);
+#endif
+#ifndef DARLING
+	checkUnavailable(Type::LZ4Inline);
+	checkUnavailable(Type::LZ4ResourceFork);
+#endif
 	checkEmpty(Type::RawInline);
 	checkEmpty(Type::RawResourceFork);
 	checkStoredInline(Type::RawInline, 0xcc, 65536);

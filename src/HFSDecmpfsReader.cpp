@@ -2,6 +2,12 @@
 #include "HFSDecmpfsReader.h"
 #include "be.h"
 #include "exceptions.h"
+#ifdef DARLING_DMG_APFS
+#include <ApfsLib/Util.h>
+#endif
+#ifdef DARLING
+#include <compression.h>
+#endif
 #include <algorithm>
 #include <cstring>
 #ifdef COMPILE_WITH_LZFSE
@@ -13,6 +19,38 @@ namespace
 constexpr uint32_t blockSize = 65536;
 constexpr uint32_t maxBlocks = 1024 * 1024; // Same 64 GiB limit as HFSZlibReader.
 using Type = DecmpfsCompressionType;
+
+#ifdef DARLING_DMG_APFS
+// Validate framing before calling the shared decoder, which takes the
+// chunk lengths from the stream. Token validation belongs in apfs-fuse.
+bool validBitmapFraming(const uint8_t* src, uint32_t size, uint32_t remaining)
+{
+	if (size < 4 || std::memcmp(src, "ZBM\x09", 4))
+		return false;
+	auto read24 = [](const uint8_t* p) { return uint32_t(p[0] | p[1] << 8 | p[2] << 16); };
+	for (uint32_t pos = 4; size - pos >= 6; )
+	{
+		const auto* p = src + pos;
+		const uint32_t bytes = read24(p), count = read24(p + 3);
+		if (!count)
+			return bytes == 6 && size - pos == 6 && !remaining;
+		if (count > 32768 || count > remaining || bytes > size - pos)
+			return false;
+		if (bytes != count + 6)
+		{
+			if (bytes < 32)
+				return false;
+			const uint32_t distances = read24(p + 6), bitmaps = read24(p + 9), tokens = read24(p + 12);
+			if (distances < 15 || distances > bitmaps || bitmaps > tokens ||
+				tokens >= bytes - 17 || bytes - 17 - tokens > 2048)
+				return false;
+		}
+		remaining -= count;
+		pos += bytes;
+	}
+	return false;
+}
+#endif
 
 void decode(Type type, uint8_t* src, uint32_t encoded, uint8_t* dst, uint32_t expected)
 {
@@ -27,6 +65,25 @@ void decode(Type type, uint8_t* src, uint32_t encoded, uint8_t* dst, uint32_t ex
 		return;
 	}
 
+#ifdef DARLING
+	if (type == Type::LZ4Inline || type == Type::LZ4ResourceFork)
+	{
+		// Apple-framed LZ4, including the bv4- stored form.
+		if (compression_decode_buffer(dst, expected + 1, src, encoded, nullptr, COMPRESSION_LZ4) != expected)
+			throw io_error("Incorrect decoded LZ4 block size");
+		return;
+	}
+#endif
+#ifdef DARLING_DMG_APFS
+	if (type == Type::LZBitmapInline || type == Type::LZBitmapResourceFork)
+	{
+		if (!validBitmapFraming(src, encoded, expected))
+			throw io_error("Invalid LZBITMAP frame");
+		if (DecompressLZBITMAP(dst, expected, src, encoded) != expected)
+			throw io_error("Incorrect decoded LZBITMAP block size");
+		return;
+	}
+#endif
 #ifdef COMPILE_WITH_LZFSE
 	if (lzvn)
 	{
@@ -51,17 +108,32 @@ void decode(Type type, uint8_t* src, uint32_t encoded, uint8_t* dst, uint32_t ex
 HFSDecmpfsReader::HFSDecmpfsReader(std::shared_ptr<Reader> source, uint64_t size, Type type)
 	: m_source(source), m_size(size), m_type(type)
 {
+#ifndef DARLING
+	if (type == Type::LZ4Inline || type == Type::LZ4ResourceFork)
+		throw function_not_implemented_error("LZ4 needs libcompression");
+#endif
+#ifndef DARLING_DMG_APFS
+	if (type == Type::LZBitmapInline || type == Type::LZBitmapResourceFork)
+		throw function_not_implemented_error("LZBITMAP needs apfs-fuse");
+#endif
 #ifndef COMPILE_WITH_LZFSE
-	if (type != Type::RawInline && type != Type::RawResourceFork)
+	if (type == Type::LZVNInline || type == Type::LZVNResourceFork ||
+		type == Type::LZFSEInline || type == Type::LZFSEResourceFork)
 		throw function_not_implemented_error("LZVN and LZFSE require liblzfse");
 #endif
 	if (!size)
 		return;
 
 	const uint64_t bytes = source->length();
-	// An LZFSE uncompressed frame has a header and an end marker.
-	const uint32_t limit = blockSize + ((type == Type::LZFSEInline || type == Type::LZFSEResourceFork) ? 12 : 1);
-	if (type == Type::LZVNInline || type == Type::RawInline || type == Type::LZFSEInline)
+	uint32_t limit = blockSize + 1;
+	if (type == Type::LZFSEInline || type == Type::LZFSEResourceFork)
+		limit = blockSize + 12;
+	if (type == Type::LZ4Inline || type == Type::LZ4ResourceFork)
+		limit = blockSize + 16; // bv41 header and bv4$ terminator
+	if (type == Type::LZBitmapInline || type == Type::LZBitmapResourceFork)
+		limit = blockSize + 22; // ZBM signature, two 32 KiB chunk headers and terminator
+	if (type == Type::LZVNInline || type == Type::RawInline || type == Type::LZFSEInline ||
+		type == Type::LZBitmapInline || type == Type::LZ4Inline)
 	{
 		if (size > blockSize || !bytes || bytes > limit)
 			throw io_error("Invalid inline decmpfs block size");
