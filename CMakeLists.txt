@@ -114,6 +114,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DMGRunTableTest dmg)
 	add_test(NAME DMGRunTableTest COMMAND DMGRunTableTest)
 
+	add_executable(DMGLZMATest test/test-dmg-lzma.cpp)
+	target_include_directories(DMGLZMATest PRIVATE src)
+	target_link_libraries(DMGLZMATest dmg -llzma)
+	add_test(NAME DMGLZMATest COMMAND DMGLZMATest "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/hfs-lzma.dmg")
+
 	add_executable(ReadPathTest test/test-read-path.cpp)
 	target_include_directories(ReadPathTest PRIVATE src)
 	target_link_libraries(ReadPathTest dmg)
@@ -231,7 +236,7 @@ endif (WITH_DMG_TESTS)
 add_library(dmg SHARED ${dmg_sources})
 target_compile_features(dmg PRIVATE cxx_std_11)
 find_package(Threads REQUIRED)
-target_link_libraries(dmg Threads::Threads -licuuc -lcrypto -lz -lbz2 ${LIBXML2_LIBRARY})
+target_link_libraries(dmg Threads::Threads -licuuc -lcrypto -lz -lbz2 -llzma ${LIBXML2_LIBRARY})
 if (APFS_FUSE_SOURCE_DIR)
 	# apfs-fuse declares CMake 3.0, whose policy version CMake 4 rejects.
 	if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND
@@ -287,7 +292,7 @@ else (NOT DARLING)
 	)
 	# links the LibreSSL 2.8.3 libcrypto.44, so compile against its headers
 	target_include_directories(darling-dmg BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/external/libressl-2.8.3/include)
-	target_link_libraries(darling-dmg PRIVATE system cxx icucore z bz2 crypto44 xml2 iconv lzfse)
+	target_link_libraries(darling-dmg PRIVATE system cxx icucore z bz2 crypto44 xml2 iconv lzfse lzma)
 	if (APFS_FUSE_SOURCE_DIR)
 		# Build the reader directly for the guest. The existing Darling mount
 		# process consumes it in the same address space as the image reader.

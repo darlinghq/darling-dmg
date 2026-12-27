@@ -34,6 +34,7 @@ Read only access only.
 | OpenSSL    |                      | Base64 decoding                    |
 | Bzip2      |                      | Decompression                      |
 | Zlib       |                      | Decompression                      |
+| liblzma    |                      | Decompression                      |
 | FUSE       | 2.x (not 3.x)        | Userspace filesystem support       |
 | libicu     |                      | Unicode support                    |
 | libxml2    |                      | XML (property list) parsing        |
@@ -45,19 +46,19 @@ Clone recursively to include the APFS reader, or run `git submodule update --ini
 On Fedora (and derivatives):
 
 ```bash
-sudo dnf install fuse-devel bzip2-devel libicu-devel libxml2-devel openssl-devel zlib-devel pkgconf
+sudo dnf install fuse-devel bzip2-devel libicu-devel libxml2-devel openssl-devel xz-devel zlib-devel pkgconf
 ```
 
 On Debian (and derivatives):
 
 ```bash
-sudo apt-get install libfuse-dev libbz2-dev libicu-dev libxml2-dev libssl-dev libz-dev pkg-config
+sudo apt-get install libfuse-dev libbz2-dev libicu-dev liblzma-dev libxml2-dev libssl-dev libz-dev pkg-config
 ```
 
 On Alpine Linux:
 
 ```bash
-sudo apk add fuse-dev bzip2-dev icu-dev libxml2-dev openssl-dev zlib-dev pkgconf
+sudo apk add fuse-dev bzip2-dev icu-dev libxml2-dev openssl-dev xz-dev zlib-dev pkgconf
 ```
 
 ## Usage

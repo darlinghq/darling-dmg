@@ -1,6 +1,7 @@
 #include "DMGDecompressor.h"
 #include <zlib.h>
 #include <bzlib.h>
+#include <lzma.h>
 #ifdef COMPILE_WITH_LZFSE
 	#include <lzfse.h>
 #endif
@@ -36,6 +37,17 @@ private:
 	bz_stream m_strm;
 };
 
+// The run is a stream in the .xz format
+class DMGDecompressor_LZMA : public DMGDecompressor
+{
+public:
+	DMGDecompressor_LZMA(std::shared_ptr<Reader> reader);
+	~DMGDecompressor_LZMA();
+	virtual int32_t decompress(void* output, int32_t count, int64_t offset) override;
+private:
+	lzma_stream m_strm = LZMA_STREAM_INIT;
+};
+
 class DMGDecompressor_ADC : public DMGDecompressor
 {
 public:
@@ -69,6 +81,8 @@ DMGDecompressor* DMGDecompressor::create(RunType runType, std::shared_ptr<Reader
 			return new DMGDecompressor_Zlib(reader);
 		case RunType::Bzip2:
 			return new DMGDecompressor_Bzip2(reader);
+		case RunType::LZMA:
+			return new DMGDecompressor_LZMA(reader);
 		case RunType::ADC:
 			return new DMGDecompressor_ADC(reader);
 #ifdef COMPILE_WITH_LZFSE
@@ -254,6 +268,54 @@ int32_t DMGDecompressor_Bzip2::decompress(void* output, int32_t count, int64_t o
 	}
 	int32_t bytesDecompressed = decompress((uint8_t*)output, count);
 	return bytesDecompressed;
+}
+
+DMGDecompressor_LZMA::DMGDecompressor_LZMA(std::shared_ptr<Reader> reader)
+	: DMGDecompressor(reader)
+{
+	if (lzma_stream_decoder(&m_strm, UINT64_MAX, 0) != LZMA_OK)
+		throw std::bad_alloc();
+}
+
+DMGDecompressor_LZMA::~DMGDecompressor_LZMA()
+{
+	lzma_end(&m_strm);
+}
+
+int32_t DMGDecompressor_LZMA::decompress(void* output, int32_t count, int64_t offset)
+{
+	uint8_t waste[4096];
+	int32_t done = 0;
+
+	while (done < count)
+	{
+		const bool skipping = offset > 0;
+		const size_t wanted = skipping ? std::min<int64_t>(sizeof(waste), offset) : count - done;
+
+		m_strm.next_out = skipping ? waste : static_cast<uint8_t*>(output) + done;
+		m_strm.avail_out = wanted;
+		if (m_strm.avail_in == 0)
+		{
+			char* input;
+			const int bytesRead = readSome(&input);
+			processed(bytesRead);
+			m_strm.next_in = reinterpret_cast<uint8_t*>(input);
+			m_strm.avail_in = bytesRead;
+		}
+
+		const lzma_ret status = lzma_code(&m_strm, LZMA_RUN);
+		if (status != LZMA_OK && status != LZMA_STREAM_END)
+			throw io_error("Error decompressing LZMA stream");
+
+		const size_t produced = wanted - m_strm.avail_out;
+		if (skipping)
+			offset -= produced;
+		else
+			done += produced;
+		if (status == LZMA_STREAM_END)
+			break;
+	}
+	return done;
 }
 
 int32_t DMGDecompressor_ADC::decompress(void* output, int32_t count, int64_t offset)
