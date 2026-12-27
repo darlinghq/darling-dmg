@@ -159,7 +159,6 @@ int main()
 	try
 	{
 		wholeTable();
-		unsupportedRun(0x80000008, "LZMA is not yet supported (run type 0x80000008)");
 		unsupportedRun(0x80000009, "Unsupported run type 0x80000009");
 	}
 	catch (const std::exception& error)

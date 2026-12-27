@@ -120,6 +120,7 @@ int32_t DMGPartition::readRun(void* buf, int32_t runIndex, uint64_t offsetInSect
 #endif
 		case RunType::Zlib:
 		case RunType::Bzip2:
+		case RunType::LZMA:
 		case RunType::ADC:
 		{
 			std::unique_ptr<DMGDecompressor> decompressor;
@@ -142,8 +143,6 @@ int32_t DMGPartition::readRun(void* buf, int32_t runIndex, uint64_t offsetInSect
 				throw io_error("Error decompressing stream");
 			return count;
 		}
-		case RunType::LZMA:
-			throw io_error("LZMA is not yet supported (run type 0x80000008)");
 		default:
 		{
 			char message[64];
