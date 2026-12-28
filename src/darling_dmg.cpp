@@ -37,6 +37,7 @@ struct darling_dmg_image
 {
 	std::string path;
 	std::string volumeName;
+	std::string filesystemKind;
 	std::string partitionScheme;
 	DiskImage image;
 	std::vector<LicenseAgreement> agreements;
@@ -89,6 +90,7 @@ static int readImage(int fd, const char* path, darling_dmg_image** out)
 	{
 		openDiskImage(fd, path, image->image);
 		image->volumeName = image->image.volumeName();
+		image->filesystemKind = image->image.openVolume()->filesystemKind();
 		image->partitionScheme = partitionScheme(image->image);
 		loadLicenses(image.get());
 	}
@@ -239,6 +241,11 @@ const char* darling_dmg_attach_messages(darling_dmg_image* image)
 const char* darling_dmg_volume_name(darling_dmg_image* image)
 {
 	return image->volumeName.c_str();
+}
+
+const char* darling_dmg_filesystem_kind(darling_dmg_image* image)
+{
+	return image->filesystemKind.c_str();
 }
 
 const char* darling_dmg_partition_scheme(darling_dmg_image* image)
