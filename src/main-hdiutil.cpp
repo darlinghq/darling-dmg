@@ -15,7 +15,7 @@
 #include <DiskArbitration/DiskArbitration.h>
 #include <darling-dmg/darling_dmg.h>
 
-static void printMount(const std::string& scheme);
+static void printMount(const std::string& scheme, const std::string& kind);
 
 static void printHelp();
 static int doAttach(int argc, char** argv);
@@ -302,11 +302,12 @@ static int doAttach(int argc, char** argv)
 		return 1;
 	}
 	std::string scheme = darling_dmg_partition_scheme(image);
+	std::string kind = darling_dmg_filesystem_kind(image);
 	darling_dmg_close(image);
 
 	g_mountDir = mountPoint;
 	if (!quiet)
-		printMount(scheme);
+		printMount(scheme, kind);
 	return 0;
 }
 
@@ -353,12 +354,15 @@ static void printPlistString(const char* key, const std::string& value)
 // one for the volume's partition with its mount point; with -plist, the volume's entry and then the whole disk's.
 // Darling's disks always have the volume on the first partition, also for an image without a partition map (its
 // whole disk then has no scheme). If DiskArbitration does not know the volume, only the mount point is given.
-static void printMount(const std::string& scheme)
+static void printMount(const std::string& scheme, const std::string& kind)
 {
 	std::string leaf, whole;
 	bool named = diskNames(g_mountDir.c_str(), leaf, whole);
 	// the type of the volume's partition in the map
-	std::string unmappedHint = scheme == "GUID_partition_scheme" ? "48465300-0000-11AA-AA11-00306543ECAC" : "Apple_HFS";
+	const std::string contentHint = kind == "prodos" ? "Apple_PRODOS" : "Apple_HFS";
+	const std::string volumeKind = kind == "prodos" ? "prodos" : "hfs";
+	std::string unmappedHint = scheme == "GUID_partition_scheme" && kind == "hfs" ?
+		"48465300-0000-11AA-AA11-00306543ECAC" : contentHint;
 
 	if (plist) {
 		std::cout << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" << std::endl;
@@ -368,14 +372,14 @@ static void printMount(const std::string& scheme)
 		std::cout << "\t<key>system-entities</key>" << std::endl;
 		std::cout << "\t<array>" << std::endl;
 		std::cout << "\t\t<dict>" << std::endl;
-		printPlistString("content-hint", "Apple_HFS");
+		printPlistString("content-hint", contentHint);
 		if (named)
 			printPlistString("dev-entry", "/dev/" + leaf);
 		printPlistString("mount-point", g_mountDir);
 		std::cout << "\t\t\t<key>potentially-mountable</key>" << std::endl;
 		std::cout << "\t\t\t<true/>" << std::endl;
 		printPlistString("unmapped-content-hint", unmappedHint);
-		printPlistString("volume-kind", "hfs");
+		printPlistString("volume-kind", volumeKind);
 		std::cout << "\t\t</dict>" << std::endl;
 		if (named) {
 			std::cout << "\t\t<dict>" << std::endl;
@@ -391,7 +395,7 @@ static void printMount(const std::string& scheme)
 		std::cout << "</plist>" << std::endl;
 	} else if (named) {
 		printTableLine("/dev/" + whole, scheme, "");
-		printTableLine("/dev/" + leaf, "Apple_HFS", g_mountDir);
+		printTableLine("/dev/" + leaf, contentHint, g_mountDir);
 	} else {
 		std::cout << g_mountDir << std::endl;
 	}

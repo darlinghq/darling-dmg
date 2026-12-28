@@ -1,6 +1,8 @@
 #include "DiskImage.h"
 #include "ClassicHFSVolume.h"
 #include "MFSVolume.h"
+#include "ProDOSStorage.h"
+#include "ProDOSVolume.h"
 #include "HFSHighLevelVolume.h"
 #include "ISO9660Volume.h"
 #ifdef DARLING_DMG_APFS
@@ -14,6 +16,7 @@
 #include "MacBinary.h"
 #include "NDIFReader.h"
 #include "SubReader.h"
+#include "TwoIMGReader.h"
 #include "be.h"
 #include "exceptions.h"
 #include <string.h>
@@ -131,15 +134,23 @@ static bool openIfISO9660(const std::shared_ptr<Reader>& reader, DiskImage& imag
 	return bool(image.volume);
 }
 
+static bool openIfProDOS(const std::shared_ptr<Reader>& reader, DiskImage& image)
+{
+	if (!ProDOS::isProDOSVolume(reader))
+		return false;
+	image.volume = openProDOSVolume(reader);
+	return true;
+}
+
 static bool openUnpartitioned(const std::shared_ptr<Reader>& reader, DiskImage& image)
 {
 	image.volume = openIfMacVolume(reader);
-	if (image.volume || openIfAPFS(reader, image) || openIfISO9660(reader, image))
+	if (image.volume || openIfProDOS(reader, image) || openIfAPFS(reader, image) || openIfISO9660(reader, image))
 		return true;
 	if (auto disk = openDiskCopy42(reader))
 	{
 		image.volume = openIfMacVolume(disk);
-		if (image.volume)
+		if (image.volume || openIfProDOS(disk, image) || openIfAPFS(disk, image) || openIfISO9660(disk, image))
 			return true;
 		throw function_not_implemented_error("No supported volume in DiskCopy 4.2 image");
 	}
@@ -169,6 +180,8 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 		if (auto ndif = openNDIF(content, resourceFork))
 			content = std::move(ndif);
 	}
+	if (auto twoIMG = open2IMG(content))
+		content = std::move(twoIMG);
 
 	if (DMGDisk::isDMG(content))
 		image.partitions.reset(new DMGDisk(content));
@@ -194,6 +207,15 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 			return;
 		}
 	}
+	for (size_t i = 0; i < parts.size(); i++)
+	{
+		if (parts[i].type == "Apple_PRODOS")
+		{
+			if (!openIfProDOS(partitionReader(image, i), image))
+				throw io_error("Invalid ProDOS volume header");
+			return;
+		}
+	}
 
 	// A partition whose name carries no type (such as Whole_Disk) is identified by its contents.
 	for (size_t i = 0; i < parts.size(); i++)
@@ -203,6 +225,8 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 
 		image.volume = openIfMacVolume(partitionReader(image, i));
 		if (image.volume)
+			return;
+		if (openIfProDOS(partitionReader(image, i), image))
 			return;
 	}
 
