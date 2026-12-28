@@ -16,7 +16,11 @@ enum class DecmpfsCompressionType : uint32_t
 	RawInline = 9,
 	RawResourceFork = 10,
 	LZFSEInline = 11,
-	LZFSEResourceFork = 12
+	LZFSEResourceFork = 12,
+	LZBitmapInline = 13,
+	LZBitmapResourceFork = 14,
+	LZ4Inline = 15,
+	LZ4ResourceFork = 16
 };
 
 #pragma pack(1)

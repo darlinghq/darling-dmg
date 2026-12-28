@@ -219,7 +219,7 @@ if (WITH_DMG_TESTS)
 	add_test(NAME HFSAttributeNameTest COMMAND HFSAttributeNameTest)
 
 	if (APFS_FUSE_SOURCE_DIR)
-		target_compile_definitions(HFSDecmpfsTest PRIVATE COMPILE_WITH_LZFSE=1)
+		target_compile_definitions(HFSDecmpfsTest PRIVATE COMPILE_WITH_LZFSE=1 DARLING_DMG_APFS)
 		target_include_directories(HFSDecmpfsTest PRIVATE "${APFS_FUSE_SOURCE_DIR}/3rdparty/lzfse/src")
 		target_link_libraries(HFSDecmpfsTest lzfse)
 		target_compile_definitions(ReadPathTest PRIVATE COMPILE_WITH_LZFSE=1)
@@ -292,7 +292,7 @@ else (NOT DARLING)
 	)
 	# links the LibreSSL 2.8.3 libcrypto.44, so compile against its headers
 	target_include_directories(darling-dmg BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/external/libressl-2.8.3/include)
-	target_link_libraries(darling-dmg PRIVATE system cxx icucore z bz2 crypto44 xml2 iconv lzfse lzma)
+	target_link_libraries(darling-dmg PRIVATE system cxx icucore z bz2 crypto44 xml2 iconv lzfse lzma compression)
 	if (APFS_FUSE_SOURCE_DIR)
 		# Build the reader directly for the guest. The existing Darling mount
 		# process consumes it in the same address space as the image reader.
