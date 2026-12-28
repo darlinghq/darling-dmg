@@ -185,6 +185,11 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(FuseErrorsTest -lfuse dmg)
 	add_test(NAME FuseErrorsTest COMMAND FuseErrorsTest)
 
+	add_executable(FuseBSDFlagsTest test/test-fuse-bsd-flags.cpp)
+	target_include_directories(FuseBSDFlagsTest PRIVATE src)
+	target_link_libraries(FuseBSDFlagsTest -lfuse dmg)
+	add_test(NAME FuseBSDFlagsTest COMMAND FuseBSDFlagsTest)
+
 	# stat_xlate.h has the layouts of these hosts
 	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$"
 			AND CMAKE_SIZEOF_VOID_P EQUAL 8)
