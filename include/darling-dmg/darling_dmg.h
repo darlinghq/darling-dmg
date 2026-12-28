@@ -43,6 +43,9 @@ int darling_dmg_copy_attachment_info(darling_dmg_image* image, int* fd, struct d
 /* The name of the volume in the image, UTF-8. Valid until darling_dmg_close. */
 const char* darling_dmg_volume_name(darling_dmg_image* image);
 
+/* The mounted file-system kind, such as "hfs" or "prodos". Valid until darling_dmg_close. */
+const char* darling_dmg_filesystem_kind(darling_dmg_image* image);
+
 /* The partition scheme of the image's whole disk: "GUID_partition_scheme", "Apple_partition_scheme", or "" for an
  * image without a partition map. Valid until darling_dmg_close. */
 const char* darling_dmg_partition_scheme(darling_dmg_image* image);

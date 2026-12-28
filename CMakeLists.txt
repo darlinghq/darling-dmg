@@ -49,6 +49,9 @@ set(dmg_sources
 	src/ClassicHFSVolume.cpp
 	src/MFSStorage.cpp
 	src/MFSVolume.cpp
+	src/ProDOSStorage.cpp
+	src/ProDOSVolume.cpp
+	src/TwoIMGReader.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp
@@ -155,6 +158,17 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(DiskCopy42Test dmg)
 	add_test(NAME DiskCopy42Test COMMAND DiskCopy42Test
 		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
+	add_executable(TwoIMGTest test/test-2img.cpp)
+	target_include_directories(TwoIMGTest PRIVATE src)
+	target_link_libraries(TwoIMGTest dmg)
+	add_test(NAME TwoIMGTest COMMAND TwoIMGTest
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+
+	add_executable(ProDOSReadPathTest test/test-prodos-read-path.cpp)
+	target_include_directories(ProDOSReadPathTest PRIVATE src)
+	target_link_libraries(ProDOSReadPathTest dmg)
+	add_test(NAME ProDOSReadPathTest COMMAND ProDOSReadPathTest)
 
 	add_executable(NDIFTest test/test-ndif.cpp)
 	target_include_directories(NDIFTest PRIVATE src)

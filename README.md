@@ -11,18 +11,23 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
   in MacBinary, stored in the Linux `user.com.apple.ResourceFork` extended attribute, or kept in an AppleDouble
   `._name` companion. KenCode compression is recognized but is not supported.
 * Apple Disk Images containing an MFS, classic HFS (Mac OS Standard), HFS+, or HFSX file system.
-* Apple DiskCopy 4.2 floppy images containing an MFS, HFS, or HFS+ file system, including MacBinary-wrapped images.
-* Raw MFS and classic HFS volumes, and MFS or classic HFS partitions in disks with an Apple Partition Map.
+* Apple DiskCopy 4.2 floppy images containing an MFS, ProDOS, HFS, or HFS+ file system, including
+  MacBinary-wrapped images.
+* 2IMG images in ProDOS block order, or 140 KB images in DOS 3.3 sector order, including MacBinary-wrapped images.
+* Raw MFS, ProDOS, and classic HFS volumes, and MFS, ProDOS, or classic HFS partitions in disks with an Apple
+  Partition Map. ProDOS seedling, sapling, tree, extended, directory, and Pascal-area entries are read.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
 * Read-only APFS file systems, including APFS in UDIF images, when built with the APFS reader.
 * ISO 9660 file systems with Joliet or Rock Ridge names, on their own, in UDIF images or in partitioned disks. A disc which also has an HFS volume opens that one.
 
 The MFS and classic HFS readers interpret names as MacRoman and timestamps as UTC wall time. MFS is flat: Finder's
 apparent folders are desktop metadata, not file-system directories, so all of its files appear at the volume root.
+The ProDOS reader preserves GS/OS case bits, reads nested directories and both forks of extended files, and presents
+Pascal-area entries as contiguous plain files.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
-Read only access only.
+Writing, DOS 3.3 file systems, Pascal file systems, and 2IMG nibble data are not supported. Access is read-only.
 
 ## Build Requirements
 
@@ -73,7 +78,7 @@ darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 
 ### Accessing resource forks
 
-MFS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`. The Linux build lists these paths in their directory; a mount made under Darling does not, as a directory listing on macOS does not name forks.
+MFS, ProDOS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`. The Linux build lists these paths in their directory; a mount made under Darling does not, as a directory listing on macOS does not name forks.
 
 For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an on-demand AppleDouble companion at `/original/._filename`. This requires Darling's AppleDouble xattr fallback. If that path already belongs to a catalog entry or exceeds the filesystem's filename limit, use the literal resource fork path.
 
