@@ -370,6 +370,11 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 	return true;
 }
 
+// Linux has no BSD file flags, so Darling's kernel layer keeps those that chflags() sets in this attribute and asks for
+// it at every stat(). No image contains it. The kernel does not cache extended attributes, and answering from the volume
+// would mean reading the attribute list of every file that is looked at.
+static const char BSD_FLAGS_XATTR[] = "user.darling.bsdflags";
+
 #if defined(__APPLE__) && !defined(DARLING)
 int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen, uint32_t position)
 #else
@@ -379,6 +384,9 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 #if defined(__APPLE__) && !defined(DARLING)
 	if (position > 0) return -ENOTSUP; // it's not supported... yet. I think it doesn't happen anymore since osx use less ressource fork
 #endif
+
+	if (strcmp(name, BSD_FLAGS_XATTR) == 0)
+		return -ENODATA;
 
 	return handle_exceptions([&]() -> int {
 		std::vector<uint8_t> data;
