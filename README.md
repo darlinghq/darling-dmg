@@ -14,6 +14,8 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 * Apple DiskCopy 4.2 floppy images containing an MFS, ProDOS, HFS, or HFS+ file system, including
   MacBinary-wrapped images.
 * 2IMG images in ProDOS block order, or 140 KB images in DOS 3.3 sector order, including MacBinary-wrapped images.
+* MOOF floppy images containing MFS, ProDOS, HFS, or HFS+, including MacBinary-wrapped images. The reader
+  supports 400 KB and 800 KB GCR and 1.44 MB MFM disks from bit or flux tracks.
 * Raw MFS, ProDOS, and classic HFS volumes, and MFS, ProDOS, or classic HFS partitions in disks with an Apple
   Partition Map. ProDOS seedling, sapling, tree, extended, directory, and Pascal-area entries are read.
 * HFS+/HFSX file systems (incl. file systems embedded within HFS).
@@ -28,6 +30,8 @@ Pascal-area entries as contiguous plain files.
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
 Writing, DOS 3.3 file systems, Pascal file systems, and 2IMG nibble data are not supported. Access is read-only.
+MOOF Twiggy and 720 KB disks are unsupported. Reads of missing or damaged sectors return I/O errors.
+Files on copy-protected disks are readable where their sectors decode, provided the volume metadata can be read.
 
 ## Build Requirements
 

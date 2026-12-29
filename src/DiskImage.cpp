@@ -14,6 +14,7 @@
 #include "FileReader.h"
 #include "ImageResourceFork.h"
 #include "MacBinary.h"
+#include "MOOFReader.h"
 #include "NDIFReader.h"
 #include "SubReader.h"
 #include "TwoIMGReader.h"
@@ -182,6 +183,15 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 	}
 	if (auto twoIMG = open2IMG(content))
 		content = std::move(twoIMG);
+
+	if (auto moof = MOOFReader::open(content))
+	{
+		// Floppies have no partition map. Probing unrelated sectors can mask a readable volume.
+		image.volume = openIfMacVolume(moof);
+		if (image.volume || openIfProDOS(moof, image))
+			return;
+		throw function_not_implemented_error("No supported volume in MOOF image");
+	}
 
 	if (DMGDisk::isDMG(content))
 		image.partitions.reset(new DMGDisk(content));
