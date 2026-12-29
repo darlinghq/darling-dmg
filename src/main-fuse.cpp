@@ -17,6 +17,7 @@
 #include "DiskImage.h"
 #ifdef DARLING
 #	include <darling-dmg/darling_dmg.h>
+#	include "FloppyAttributes.h"
 #	include "stat_xlate.h"
 #endif
 
@@ -51,6 +52,7 @@ static uint64_t g_totalBytes, g_freeBytes;
 static int g_imageFd = -1;
 static bool g_noBrowse = false;
 static const char* g_backingImagePath = nullptr;
+static std::shared_ptr<MOOFReader> g_floppy; // null for an image that does not hold a floppy's tracks
 #endif
 
 int main(int argc, const char** argv)
@@ -151,6 +153,9 @@ void openDisk(const char* path)
 		openDiskImage(path, image);
 	g_volume = image.openVolume();
 	g_disk = image.partitions;
+#ifdef DARLING
+	g_floppy = image.floppy;
+#endif
 	g_volumeName = g_volume->volumeName();
 	g_blockSize = g_volume->blockSize();
 	g_volume->usage(g_totalBytes, g_freeBytes);
@@ -354,6 +359,10 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 		data.assign(g_backingImagePath, g_backingImagePath + strlen(g_backingImagePath));
 		return true;
 	}
+	// For the floppy drive of classic programs. Not listed either, so that a copy of the volume does not get them.
+	if (g_floppy && strncmp(name, LINUX_XATTR_GUEST_PREFIX, strlen(LINUX_XATTR_GUEST_PREFIX)) == 0
+			&& floppyAttribute(*g_floppy, name + strlen(LINUX_XATTR_GUEST_PREFIX), data))
+		return true;
 #endif
 
 	const char* value;

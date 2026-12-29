@@ -54,6 +54,7 @@ set(dmg_sources
 	src/TwoIMGReader.cpp
 	src/MOOFReader.cpp
 	src/FloppyTrack.cpp
+	src/FloppyAttributes.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
 	src/LicenseAgreement.cpp

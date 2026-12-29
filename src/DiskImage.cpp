@@ -189,7 +189,10 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 		// Floppies have no partition map. Probing unrelated sectors can mask a readable volume.
 		image.volume = openIfMacVolume(moof);
 		if (image.volume || openIfProDOS(moof, image))
+		{
+			image.floppy = moof;
 			return;
+		}
 		throw function_not_implemented_error("No supported volume in MOOF image");
 	}
 

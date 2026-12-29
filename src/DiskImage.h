@@ -5,6 +5,8 @@
 #include "PartitionedDisk.h"
 #include "ReadOnlyVolume.h"
 
+class MOOFReader;
+
 // An opened disk image: a UDIF image, a GPT or Apple partition map disk, or a bare volume,
 // and the first supported volume in it.
 struct DiskImage
@@ -12,6 +14,8 @@ struct DiskImage
 	std::shared_ptr<Reader> file;
 	std::shared_ptr<PartitionedDisk> partitions;
 	std::shared_ptr<ReadOnlyVolume> volume;
+	// The disk as recorded, if the image is one of a floppy's tracks; null otherwise.
+	std::shared_ptr<MOOFReader> floppy;
 
 	std::string volumeName() const;
 	int duplicateDescriptor(int minimum = 0) const;
