@@ -136,8 +136,18 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 	std::array<uint8_t, SectorSize> block;
 	for (uint32_t blockIndex = 0; blockIndex < directoryBlocks; ++blockIndex)
 	{
-		if (m_reader->read(block.data(), block.size(), directoryOffset + uint64_t(blockIndex) * SectorSize) !=
-				int32_t(block.size()))
+		// An image format that records damage, such as a floppy recording, fails the read of a bad
+		// sector. The files of the other directory blocks stay reachable.
+		int32_t got;
+		try
+		{
+			got = m_reader->read(block.data(), block.size(), directoryOffset + uint64_t(blockIndex) * SectorSize);
+		}
+		catch (const io_error&)
+		{
+			continue;
+		}
+		if (got != int32_t(block.size()))
 			throw io_error("Short MFS directory block");
 
 		bool readable = false;
