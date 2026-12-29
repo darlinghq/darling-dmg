@@ -56,6 +56,7 @@ set(dmg_sources
 	src/FloppyTrack.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
+	src/DARTImage.cpp
 	src/LicenseAgreement.cpp
 	src/MountPointName.cpp
 )
@@ -182,6 +183,13 @@ if (WITH_DMG_TESTS)
 	target_include_directories(NDIFTest PRIVATE src)
 	target_link_libraries(NDIFTest dmg)
 	add_test(NAME NDIFTest COMMAND NDIFTest)
+
+	add_executable(DARTTest test/test-dart.cpp)
+	target_include_directories(DARTTest PRIVATE src)
+	target_link_libraries(DARTTest dmg)
+	add_test(NAME DARTTest COMMAND DARTTest
+		"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/classic-hfs.img.gz")
+	set_tests_properties(DARTTest PROPERTIES TIMEOUT 300)
 
 	add_executable(ClassicHFSReadPathTest test/test-classic-hfs-read-path.cpp)
 	target_include_directories(ClassicHFSReadPathTest PRIVATE src)
