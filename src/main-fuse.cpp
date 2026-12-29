@@ -176,9 +176,9 @@ static int handle_exceptions_bsd(std::function<int()> func)
 	{
 		return func();
 	}
-	catch (const file_not_found_error& e)
+	// Programs ask for files and attributes that may not exist all the time, so these answers are not logged.
+	catch (const file_not_found_error&)
 	{
-		std::cerr << "File not found: " << e.what() << std::endl;
 		return -ENOENT;
 	}
 	catch (const function_not_implemented_error& e)
@@ -193,14 +193,12 @@ static int handle_exceptions_bsd(std::function<int()> func)
 		std::cerr << "I/O error: " << e.what() << std::endl;
 		return -EIO;
 	}
-	catch (const no_data_error& e)
+	catch (const no_data_error&)
 	{
-		std::cerr << "Non-existent data requested" << std::endl;
 		return -ENODATA;
 	}
-	catch (const attribute_not_found_error& e)
+	catch (const attribute_not_found_error&)
 	{
-		std::cerr << e.what() << std::endl;
 		return -ENODATA;
 	}
 	catch (const operation_not_permitted_error& e)
@@ -397,9 +395,11 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 			// A guest's attribute "<name>" is "user.<name>" here; the volume has no others
 			if (strncmp(name, LINUX_XATTR_GUEST_PREFIX, strlen(LINUX_XATTR_GUEST_PREFIX)) != 0)
 				return -ENODATA;
-			data = g_volume->getXattr(path, name + strlen(LINUX_XATTR_GUEST_PREFIX));
+			if (!g_volume->findXattr(path, name + strlen(LINUX_XATTR_GUEST_PREFIX), data))
+				return -ENODATA;
 #else
-			data = g_volume->getXattr(path, name);
+			if (!g_volume->findXattr(path, name, data))
+				return -ENODATA;
 #endif
 		}
 

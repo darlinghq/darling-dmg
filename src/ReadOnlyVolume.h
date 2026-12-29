@@ -26,6 +26,13 @@ public:
 	virtual std::shared_ptr<Reader> openFile(const std::string& path) = 0;
 	virtual std::vector<std::string> listXattr(const std::string& path) = 0;
 	virtual std::vector<uint8_t> getXattr(const std::string& path, const std::string& name) = 0;
+	// The same for a caller to whom a missing attribute is an ordinary answer: false for a file without it. A volume
+	// that can tell without an exception should, most files have none of the attributes that are asked for.
+	virtual bool findXattr(const std::string& path, const std::string& name, std::vector<uint8_t>& data)
+	{
+		data = getXattr(path, name);
+		return true;
+	}
 };
 
 #endif

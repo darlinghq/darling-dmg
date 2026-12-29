@@ -95,6 +95,13 @@ static int checkVolume(const DiskImage& image)
 	if (std::string(attr.begin(), attr.end()) != "metadata" ||
 			std::find(names.begin(), names.end(), "org.darling.test") == names.end())
 		return fail("extended attribute");
+
+	// A missing attribute is an answer here, not an exception
+	std::vector<uint8_t> found;
+	if (!volume->findXattr("/hello.txt", "org.darling.test", found) || found != attr)
+		return fail("finding an extended attribute");
+	if (volume->findXattr("/hello.txt", "org.darling.missing", found))
+		return fail("finding a missing extended attribute");
 	return checkRepeatedLookups(*volume);
 }
 
