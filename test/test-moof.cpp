@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lubos Dolezel
 
 #include "DiskImage.h"
+#include "FloppyAttributes.h"
 #include "MOOFReader.h"
 #include "MFSVolume.h"
 #include "MemoryReader.h"
@@ -682,6 +683,66 @@ void malformed()
 	}
 }
 
+// The attributes a mounted image answers with, byte by byte as darling-dmg/floppy_tracks.h lays them out.
+void attributes()
+{
+	Bytes bits, value;
+	const Bytes ones(512, 1), twos(512, 2);
+	const auto good = payload(ones.data(), 3), bad = payload(twos.data(), 3);
+	gcrSector(bits, encodeGcrData(good, false), 65, 1, 3, 0x22);
+	const size_t second = bits.size() + 131;
+	gcrSector(bits, encodeGcrData(bad, true), 65, 1, 3, 0x24);
+	ImageWriter writer(2);
+	writer.track(65 * 2 + 1, bits);
+	auto image = open(writer.finish());
+
+	check(floppyAttribute(*image, "org.darlinghq.floppy.disk", value) && value == Bytes({1, 0, 80, 2, 1, 0, 0, 0}),
+		"disk attribute");
+	check(floppyAttribute(*image, "org.darlinghq.floppy.track.65.1", value), "track attribute");
+	Bytes expected(6);
+	big(expected, 0, bits.size(), 4);
+	big(expected, 4, 2, 2);
+	const auto entry = [&](uint32_t position, uint8_t flags, uint8_t format, const Bytes& field) {
+		const size_t at = expected.size();
+		expected.resize(at + 10);
+		big(expected, at, position, 4);
+		const uint8_t fields[] = {flags, 65, 1, 3, format, 0xad};
+		std::copy(fields, fields + sizeof(fields), expected.begin() + at + 4);
+		expected.insert(expected.end(), field.begin(), field.begin() + 12);
+		expected.insert(expected.end(), {2, 0});
+		expected.insert(expected.end(), field.begin() + 12, field.end());
+	};
+	entry(131, 0xff, 0x22, good);
+	entry(second, 0xbf, 0x24, bad);
+	check(value == expected, "both copies of a sector, in recorded order, with tags, checksum state and data");
+
+	check(floppyAttribute(*image, "org.darlinghq.floppy.track.0.0", value) && value == Bytes(6), "blank track");
+	for (const char* name : {"org.darlinghq.floppy", "org.darlinghq.floppy.disk2", "org.darlinghq.floppy.track.80.0",
+			"org.darlinghq.floppy.track.0.2", "org.darlinghq.floppy.track.00.0", "org.darlinghq.floppy.track.0.0 ",
+			"org.darlinghq.floppy.track.-1.0", "org.darlinghq.floppy.track.0"})
+		check(!floppyAttribute(*image, name, value), "no other attributes");
+
+	// More than an attribute holds: 160 overlapping MFM fields of 1024 bytes each.
+	Bytes crowded;
+	MfmWriter mfm(crowded);
+	for (unsigned i = 0; i < 160; ++i)
+	{
+		mfm.field({0xfe, 0, 0, 1, 3});
+		mfm.gap(2, 0x4e);
+		mfm.field({0xfb, 0});
+	}
+	ImageWriter full(3);
+	full.track(0, crowded);
+	image = open(full.finish());
+	expectIO([&] { floppyAttribute(*image, "org.darlinghq.floppy.track.0.0", value); }, "Too much recorded");
+	check(floppyAttribute(*image, "org.darlinghq.floppy.disk", value) && value == Bytes({1, 1, 80, 2, 1, 0, 0, 0}),
+		"disk attribute of an MFM disk");
+	ImageWriter single(1);
+	single.track(0, bits);
+	image = open(single.finish());
+	check(!floppyAttribute(*image, "org.darlinghq.floppy.track.0.1", value), "a single-sided disk has no other side");
+}
+
 Bytes fixture(const char* path)
 {
 	gzFile input = gzopen(path, "rb");
@@ -810,6 +871,9 @@ void blockView(const Bytes& disk, const Bytes& container, unsigned type)
 	DiskImage mounted;
 	openDiskImage(file.path, mounted);
 	check(mounted.volumeName() == (type == 1 ? "MFS" : "ClassicFixture"), "file system detection");
+	check(bool(mounted.floppy), "the image gives its tracks");
+	for (const auto& name : mounted.openVolume()->listXattr("/"))
+		check(name.find("darling") == std::string::npos, "the floppy attributes are not listed");
 	if (type != 1)
 	{
 		const auto fork = mounted.openVolume()->openFile("/Nested/Café");
@@ -836,6 +900,7 @@ int main(int argc, char** argv)
 		gcrInterface();
 		mfmInterface();
 		malformed();
+		attributes();
 		Bytes disk = emptyMFS();
 		blockView(disk, imageFromDisk(disk, 1), 1);
 		disk = fixture(argv[1]);
