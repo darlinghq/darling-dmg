@@ -438,24 +438,24 @@ std::shared_ptr<ReadOnlyVolume> verifyVolume(DiskImage& image, const char* schem
 void verifyCatalog(ReadOnlyVolume& volume)
 {
 	const auto listing = volume.listDirectory("/nested");
-	check(listing.count(u8"Café") && listing.count("Cafe") && listing.count(u8"grève")
+	check(listing.count("Café") && listing.count("Cafe") && listing.count("grève")
 		&& listing.count("With:Slash") && listing.count("Cafe" + ForkSuffix) == 0,
 		"catalog filename presentation");
-	const auto item = volume.stat(u8"/NESTED/CAFÉ");
+	const auto item = volume.stat("/NESTED/CAFÉ");
 	check(S_ISREG(item.st_mode) && item.st_size == 13 && item.st_blocks == 1 &&
 		(item.st_mode & 0777) == 0444 && item.st_mtime == -86400, "file metadata");
 	check(volume.stat("/Nested/Zero").st_mtime == 0, "unset date");
-	check(read(volume.openFile(u8"/NESTED/CAFÉ"), 16, 0) == bytes("Classic data\n"),
+	check(read(volume.openFile("/NESTED/CAFÉ"), 16, 0) == bytes("Classic data\n"),
 		"case-insensitive data fork");
 	check(read(volume.openFile("/Nested/Cafe"), 16, 0) == bytes("Plain spelling\n"),
 		"diacritic-sensitive lookup");
 	check(read(volume.openFile("/Nested/With:Slash"), 16, 0) == bytes("Slash\n"),
 		"slash-to-colon round-trip");
-	expectError<file_not_found_error>([&] { volume.stat(u8"/Nested/GRÈVE"); },
+	expectError<file_not_found_error>([&] { volume.stat("/Nested/GRÈVE"); },
 		"lookup must preserve the classic grave accent distinction");
-	expectError<file_not_found_error>([&] { volume.stat(u8"/Nested/âName"); },
+	expectError<file_not_found_error>([&] { volume.stat("/Nested/âName"); },
 		"lookup must preserve the classic circumflex accent distinction");
-	check(volume.stat(u8"/Nested/White\u00a0Space").st_ino == volume.stat("/Nested/White Space").st_ino,
+	check(volume.stat("/Nested/White\u00a0Space").st_ino == volume.stat("/Nested/White Space").st_ino,
 		"ordinary and no-break spaces are equivalent for classic lookup");
 	expectError<not_a_directory_error>([&] { volume.listDirectory("/Nested/Cafe"); },
 		"listing a file must fail");
@@ -486,7 +486,7 @@ void verifyLargeResourceFork(ReadOnlyVolume& volume, const std::string& path, co
 
 void verifyMetadata(ReadOnlyVolume& volume)
 {
-	const std::string dualFork = u8"/Nested/Café";
+	const std::string dualFork = "/Nested/Café";
 	const auto names = volume.listXattr(dualFork);
 	check(std::set<std::string>(names.begin(), names.end()) == std::set<std::string>{FinderInfo, ResourceFork},
 		"xattr names");
@@ -520,7 +520,7 @@ void verifyMetadata(ReadOnlyVolume& volume)
 	check(volume.getXattr("/Nested/Collision", ResourceFork) == bytes("Hidden by the real name\n"),
 		"colliding resource xattr still available");
 	verifyLargeResourceFork(volume, "/Nested/Large", "/Nested/._Large", 'L');
-	expectError<file_not_found_error>([&] { volume.stat(u8"/Nested/._Café"); }, "small fork needs no companion");
+	expectError<file_not_found_error>([&] { volume.stat("/Nested/._Café"); }, "small fork needs no companion");
 	expectError<file_not_found_error>([&] { volume.openFile("/Nested/._Missing"); }, "missing file has no companion");
 	const auto largeFork = volume.openFile("/Nested/Large" + ForkSuffix);
 	check(largeFork->length() == 65537 && read(largeFork, 16, 65534) == bytes("LLL"),
@@ -555,7 +555,7 @@ void verifyContainer(const Bytes& data, const char* scheme)
 		DiskImage image;
 		openDiskImage(temporary.path(), image);
 		const auto volume = verifyVolume(image, scheme);
-		survivingFork = volume->openFile(u8"/Nested/Café" + ForkSuffix);
+		survivingFork = volume->openFile("/Nested/Café" + ForkSuffix);
 	}
 	check(read(survivingFork, 20, 0) == bytes("Classic resource\n"),
 		"partition fork lifetime after image and volume destruction");
