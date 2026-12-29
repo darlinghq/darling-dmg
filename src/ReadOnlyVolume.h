@@ -23,6 +23,9 @@ public:
 
 	virtual struct stat stat(const std::string& path) = 0;
 	virtual std::map<std::string, struct stat> listDirectory(const std::string& path) = 0;
+	// The same for a caller that needs only names, inode numbers and file types (st_ino and the type in st_mode; the
+	// rest is not set, or not used). A volume that has these in the directory itself should not look up each file.
+	virtual std::map<std::string, struct stat> listNames(const std::string& path) { return listDirectory(path); }
 	virtual std::shared_ptr<Reader> openFile(const std::string& path) = 0;
 	virtual std::vector<std::string> listXattr(const std::string& path) = 0;
 	virtual std::vector<uint8_t> getXattr(const std::string& path, const std::string& name) = 0;

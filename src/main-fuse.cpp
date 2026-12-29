@@ -308,7 +308,8 @@ int hfs_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t offse
 	return handle_exceptions([&]() {
 		std::map<std::string, struct stat> contents;
 
-		contents = g_volume->listDirectory(path);
+		// All the kernel takes from a listing: it asks for the attributes of the files it needs one by one
+		contents = g_volume->listNames(path);
 
 		for (auto it = contents.begin(); it != contents.end(); it++)
 		{
