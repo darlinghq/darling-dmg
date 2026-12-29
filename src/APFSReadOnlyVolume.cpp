@@ -150,8 +150,12 @@ public:
 		std::map<std::string, struct stat> result;
 		result.emplace(".", statInode(id));
 		result.emplace("..", statInode(id == 2 ? id : lookupInode(id).parent_id));
-		for (const auto& entry : records)
+		// Who lists a directory usually looks at its files next
+		const auto prefix = path.back() == '/' ? path : path + '/';
+		for (const auto& entry : records) {
 			result.emplace(entry.name, statInode(entry.file_id));
+			m_ids.store(prefix + entry.name, entry.file_id);
+		}
 		return result;
 	}
 
@@ -184,13 +188,18 @@ public:
 
 	std::vector<uint8_t> getXattr(const std::string& path, const std::string& name) override
 	{
+		std::vector<uint8_t> data;
+		if (!findXattr(path, name, data))
+			throw no_data_error();
+		return data;
+	}
+
+	bool findXattr(const std::string& path, const std::string& name, std::vector<uint8_t>& data) override
+	{
 		std::lock_guard<std::mutex> lock(m_mount->mutex);
 		const auto id = resolve(path);
 		const auto& names = attributeNames(id);
-		std::vector<uint8_t> data;
-		if (std::find(names.begin(), names.end(), name) == names.end() || !dir().GetAttribute(data, id, name.c_str()))
-			throw no_data_error();
-		return data;
+		return std::find(names.begin(), names.end(), name) != names.end() && dir().GetAttribute(data, id, name.c_str());
 	}
 
 private:
