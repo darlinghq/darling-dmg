@@ -343,9 +343,15 @@ int hfs_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t offse
 // Darling's kernel layer asks the root of a FUSE volume for these two attributes to answer getattrlist(ATTR_VOL_NAME)
 // and statfs().f_fstypename the way macOS does: "darling.volume.name" is the volume name (UTF-8, unterminated) and
 // "darling.volume.kind" the file system kind. They are not listed; guests cannot see them, because guest xattrs are
-// all "user." ones on the host.
+// all "user." ones on the host. "darling.volume.xattrs" is there for every file of a volume whose extended attributes
+// are all given here: Darling does not look for more of them in "._" files then.
 static bool volumeAttribute(const char* path, const char* name, std::vector<uint8_t>& data)
 {
+	if (strcmp(name, "darling.volume.xattrs") == 0 && g_volume->xattrsAreComplete())
+	{
+		data = {1};
+		return true;
+	}
 	if (strcmp(path, "/") != 0)
 		return false;
 
@@ -393,11 +399,11 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 	if (position > 0) return -ENOTSUP; // it's not supported... yet. I think it doesn't happen anymore since osx use less ressource fork
 #endif
 
-	if (strcmp(name, BSD_FLAGS_XATTR) == 0)
-		return -ENODATA;
-
 	return handle_exceptions([&]() -> int {
 		std::vector<uint8_t> data;
+
+		if (strcmp(name, BSD_FLAGS_XATTR) == 0)
+			return -ENODATA;
 
 		if (!volumeAttribute(path, name, data))
 		{

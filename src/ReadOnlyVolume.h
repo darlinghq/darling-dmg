@@ -19,6 +19,9 @@ public:
 	virtual const char* filesystemKind() const = 0;
 	virtual std::string volumeName() = 0;
 	virtual uint32_t blockSize() const = 0;
+	// Whether listXattr and getXattr have all extended attributes there are. HFS volumes have large resource forks in
+	// "._" files (see HFSReadOnlyVolume), and on a file system without attributes other programs make such files.
+	virtual bool xattrsAreComplete() const { return false; }
 	virtual void usage(uint64_t& totalBytes, uint64_t& freeBytes) const = 0;
 
 	virtual struct stat stat(const std::string& path) = 0;
