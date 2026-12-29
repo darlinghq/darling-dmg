@@ -221,7 +221,13 @@ if (WITH_DMG_TESTS)
 		add_executable(FuseListingTest test/test-fuse-listing.cpp)
 		add_test(NAME FuseMountTest COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/test/test-fuse-mount.sh" $<TARGET_FILE:darling-dmg>
 			"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg" $<TARGET_FILE:FuseListingTest>)
-		set_tests_properties(FuseMountTest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+		add_executable(FuseOldKernel test/test-fuse-old-kernel.cpp)
+		target_include_directories(FuseOldKernel PRIVATE src)
+		target_link_libraries(FuseOldKernel -lfuse dmg)
+		add_executable(FuseFailuresTest test/test-fuse-failures.cpp)
+		add_test(NAME FuseOldKernelTest COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/test/test-fuse-mount.sh" $<TARGET_FILE:FuseOldKernel>
+			"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg" $<TARGET_FILE:FuseListingTest> $<TARGET_FILE:FuseFailuresTest>)
+		set_tests_properties(FuseMountTest FuseOldKernelTest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 	endif ()
 
 	# stat_xlate.h has the layouts of these hosts

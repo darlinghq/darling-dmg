@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <limits>
 #include <functional>
+#include <new>
 #include <chrono>
 #include "AppleDisk.h"
 #include "GPTDisk.h"
@@ -140,6 +141,10 @@ static int handle_exceptions_bsd(std::function<int()> func)
 	catch (const attribute_too_large_error&)
 	{
 		return -E2BIG;
+	}
+	catch (const std::bad_alloc&)
+	{
+		return -ENOMEM;
 	}
 	catch (const std::logic_error& e)
 	{
@@ -443,26 +448,50 @@ static void nodeInit(void*, struct fuse_conn_info* conn)
 	g_start(conn);
 }
 
-static void nodeLookup(fuse_req_t req, fuse_ino_t parent, const char* name)
+// No exception may pass through libfuse, which is C. The functions above answer those of the volume; this is for what
+// remains, such as no memory for a path. Nothing here throws after it has answered.
+template <typename Handler>
+static void guarded(fuse_req_t req, Handler handler)
 {
-	HostEntry entry{};
-	const int result = nodeAttributes(g_nodes.path(parent, name), entry.attr);
-	entry.attr_timeout = entry.entry_timeout = UNCHANGED;
-	if (result == -hostError(ENOENT))
-		entry.attr = HostStat{}; // number 0: the kernel remembers that there is no such file
-	else if (result < 0)
+	int error;
+	try
 	{
-		fuse_reply_err(req, -result);
+		handler();
 		return;
 	}
-	else
+	catch (const std::bad_alloc&)
 	{
-		const FuseNodes::Found node = g_nodes.lookup(parent, name);
-		entry.ino = node.id;
-		entry.generation = node.generation;
+		error = ENOMEM;
 	}
-	if (fuse_reply_entry(req, reinterpret_cast<struct fuse_entry_param*>(&entry)) != 0 && entry.ino != 0)
-		g_nodes.forget(entry.ino, 1); // the kernel did not get it
+	catch (...)
+	{
+		error = EIO;
+	}
+	fuse_reply_err(req, hostError(error));
+}
+
+static void nodeLookup(fuse_req_t req, fuse_ino_t parent, const char* name)
+{
+	guarded(req, [&] {
+		HostEntry entry{};
+		const int result = nodeAttributes(g_nodes.path(parent, name), entry.attr);
+		entry.attr_timeout = entry.entry_timeout = UNCHANGED;
+		if (result == -hostError(ENOENT))
+			entry.attr = HostStat{}; // number 0: the kernel remembers that there is no such file
+		else if (result < 0)
+		{
+			fuse_reply_err(req, -result);
+			return;
+		}
+		else
+		{
+			const FuseNodes::Found node = g_nodes.lookup(parent, name);
+			entry.ino = node.id;
+			entry.generation = node.generation;
+		}
+		if (fuse_reply_entry(req, reinterpret_cast<struct fuse_entry_param*>(&entry)) != 0 && entry.ino != 0)
+			g_nodes.forget(entry.ino, 1); // the kernel did not get it
+	});
 }
 
 static void nodeForget(fuse_req_t req, fuse_ino_t node, unsigned long lookups)
@@ -480,48 +509,56 @@ static void nodeForgetMany(fuse_req_t req, size_t count, struct fuse_forget_data
 
 static void nodeGetattr(fuse_req_t req, fuse_ino_t node, struct fuse_file_info*)
 {
-	HostStat st{};
-	const int result = nodeAttributes(g_nodes.path(node), st);
-	if (result < 0)
-		fuse_reply_err(req, -result);
-	else
-		fuse_reply_attr(req, reinterpret_cast<struct stat*>(&st), UNCHANGED);
+	guarded(req, [&] {
+		HostStat st{};
+		const int result = nodeAttributes(g_nodes.path(node), st);
+		if (result < 0)
+			fuse_reply_err(req, -result);
+		else
+			fuse_reply_attr(req, reinterpret_cast<struct stat*>(&st), UNCHANGED);
+	});
 }
 
 static void nodeReadlink(fuse_req_t req, fuse_ino_t node)
 {
-	char target[4097];
-	const int result = hfs_readlink(g_nodes.path(node).c_str(), target, sizeof(target));
-	if (result < 0)
-		fuse_reply_err(req, -result);
-	else
-		fuse_reply_readlink(req, target);
+	guarded(req, [&] {
+		char target[4097];
+		const int result = hfs_readlink(g_nodes.path(node).c_str(), target, sizeof(target));
+		if (result < 0)
+			fuse_reply_err(req, -result);
+		else
+			fuse_reply_readlink(req, target);
+	});
 }
 
 static void nodeOpen(fuse_req_t req, fuse_ino_t node, struct fuse_file_info* info)
 {
-	const std::string path = g_nodes.path(node);
-	const int result = hfs_open(path.c_str(), info);
-	if (result < 0)
-	{
-		fuse_reply_err(req, -result);
-		return;
-	}
-	info->keep_cache = 1;
-	if (fuse_reply_open(req, info) != 0)
-		hfs_release(path.c_str(), info);
+	guarded(req, [&] {
+		const std::string path = g_nodes.path(node);
+		const int result = hfs_open(path.c_str(), info);
+		if (result < 0)
+		{
+			fuse_reply_err(req, -result);
+			return;
+		}
+		info->keep_cache = 1;
+		if (fuse_reply_open(req, info) != 0)
+			hfs_release(path.c_str(), info);
+	});
 }
 
 static void nodeRead(fuse_req_t req, fuse_ino_t, size_t size, off_t offset, struct fuse_file_info* info)
 {
-	static std::vector<char> buffer; // one thread answers all requests
-	if (buffer.size() < size)
-		buffer.resize(size);
-	const int result = hfs_read(nullptr, buffer.data(), size, offset, info);
-	if (result < 0)
-		fuse_reply_err(req, -result);
-	else
-		fuse_reply_buf(req, buffer.data(), result);
+	guarded(req, [&] {
+		static std::vector<char> buffer; // one thread answers all requests
+		if (buffer.size() < size)
+			buffer.resize(size);
+		const int result = hfs_read(nullptr, buffer.data(), size, offset, info);
+		if (result < 0)
+			fuse_reply_err(req, -result);
+		else
+			fuse_reply_buf(req, buffer.data(), result);
+	});
 }
 
 static void nodeRelease(fuse_req_t req, fuse_ino_t, struct fuse_file_info* info)
@@ -544,41 +581,43 @@ static void nodeReleasedir(fuse_req_t req, fuse_ino_t, struct fuse_file_info*)
 
 static void nodeReaddir(fuse_req_t req, fuse_ino_t node, size_t size, off_t offset, struct fuse_file_info* info)
 {
-	typedef std::vector<std::pair<std::string, HostStat>> Listing;
-	// What the last request had no room for. The order of a listing is always the same, so an offset is also valid when
-	// another directory was read in between.
-	static Listing listing;
-	static fuse_ino_t listed = 0;
+	guarded(req, [&] {
+		typedef std::vector<std::pair<std::string, HostStat>> Listing;
+		// What the last request had no room for. The order of a listing is always the same, so an offset is also valid when
+		// another directory was read in between.
+		static Listing listing;
+		static fuse_ino_t listed = 0;
 
-	if (listed != node || offset == 0)
-	{
-		listed = 0;
-		listing.clear();
-		const auto add = [](void* to, const char* name, const struct stat* st, off_t) -> int {
-			static_cast<Listing*>(to)->emplace_back(name, *reinterpret_cast<const HostStat*>(st));
-			return 0;
-		};
-		const std::string path = g_nodes.path(node);
-		const int result = path.empty() ? -hostError(ESTALE) : hfs_readdir(path.c_str(), &listing, add, 0, info);
-		if (result < 0)
+		if (listed != node || offset == 0)
 		{
-			fuse_reply_err(req, -result);
-			return;
+			listed = 0;
+			listing.clear();
+			const auto add = [](void* to, const char* name, const struct stat* st, off_t) -> int {
+				static_cast<Listing*>(to)->emplace_back(name, *reinterpret_cast<const HostStat*>(st));
+				return 0;
+			};
+			const std::string path = g_nodes.path(node);
+			const int result = path.empty() ? -hostError(ESTALE) : hfs_readdir(path.c_str(), &listing, add, 0, info);
+			if (result < 0)
+			{
+				fuse_reply_err(req, -result);
+				return;
+			}
+			listed = node;
 		}
-		listed = node;
-	}
 
-	std::vector<char> buffer(size);
-	size_t used = 0;
-	for (uint64_t i = offset; i < listing.size(); i++)
-	{
-		const size_t length = fuse_add_direntry(req, buffer.data() + used, size - used, listing[i].first.c_str(),
-			reinterpret_cast<const struct stat*>(&listing[i].second), i + 1);
-		if (length > size - used)
-			break;
-		used += length;
-	}
-	fuse_reply_buf(req, buffer.data(), used);
+		std::vector<char> buffer(size);
+		size_t used = 0;
+		for (uint64_t i = offset; i < listing.size(); i++)
+		{
+			const size_t length = fuse_add_direntry(req, buffer.data() + used, size - used, listing[i].first.c_str(),
+				reinterpret_cast<const struct stat*>(&listing[i].second), i + 1);
+			if (length > size - used)
+				break;
+			used += length;
+		}
+		fuse_reply_buf(req, buffer.data(), used);
+	});
 }
 
 static void replyXattr(fuse_req_t req, int result, const std::vector<char>& value, size_t size)
@@ -593,14 +632,18 @@ static void replyXattr(fuse_req_t req, int result, const std::vector<char>& valu
 
 static void nodeGetxattr(fuse_req_t req, fuse_ino_t node, const char* name, size_t size)
 {
-	std::vector<char> value(size);
-	replyXattr(req, hfs_getxattr(g_nodes.path(node).c_str(), name, size ? value.data() : nullptr, size), value, size);
+	guarded(req, [&] {
+		std::vector<char> value(size);
+		replyXattr(req, hfs_getxattr(g_nodes.path(node).c_str(), name, size ? value.data() : nullptr, size), value, size);
+	});
 }
 
 static void nodeListxattr(fuse_req_t req, fuse_ino_t node, size_t size)
 {
-	std::vector<char> value(size);
-	replyXattr(req, hfs_listxattr(g_nodes.path(node).c_str(), size ? value.data() : nullptr, size), value, size);
+	guarded(req, [&] {
+		std::vector<char> value(size);
+		replyXattr(req, hfs_listxattr(g_nodes.path(node).c_str(), size ? value.data() : nullptr, size), value, size);
+	});
 }
 
 static void nodeStatfs(fuse_req_t req, fuse_ino_t)

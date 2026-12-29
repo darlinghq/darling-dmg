@@ -4,12 +4,15 @@
 #ifndef DARLING_DMG_FUSE_NODES_H
 #define DARLING_DMG_FUSE_NODES_H
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The files the kernel knows: it names a file by a number it got from a lookup, until it forgets it. A volume can have
