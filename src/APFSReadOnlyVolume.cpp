@@ -142,21 +142,20 @@ public:
 
 	std::map<std::string, struct stat> listDirectory(const std::string& path) override
 	{
-		std::lock_guard<std::mutex> lock(m_mount->mutex);
-		std::vector<ApfsDir::DirRec> records;
-		const auto id = resolve(path);
-		if (!dir().ListDirectory(records, id))
-			throw io_error("Unable to list the APFS directory");
-		std::map<std::string, struct stat> result;
-		result.emplace(".", statInode(id));
-		result.emplace("..", statInode(id == 2 ? id : lookupInode(id).parent_id));
-		// Who lists a directory usually looks at its files next
-		const auto prefix = path.back() == '/' ? path : path + '/';
-		for (const auto& entry : records) {
-			result.emplace(entry.name, statInode(entry.file_id));
-			m_ids.store(prefix + entry.name, entry.file_id);
-		}
-		return result;
+		return list(path, [this](const ApfsDir::DirRec& entry) { return statInode(entry.file_id); });
+	}
+
+	std::map<std::string, struct stat> listNames(const std::string& path) override
+	{
+		return list(path, [this](const ApfsDir::DirRec& entry) {
+			struct stat st = {};
+			if ((entry.flags & 0xf) == 0) // no type
+				return statInode(entry.file_id);
+			st.st_ino = entry.file_id;
+			// DT_REG and so on, the type bits of a mode shifted
+			st.st_mode = static_cast<mode_t>(entry.flags & 0xf) << 12;
+			return st;
+		});
 	}
 
 	std::shared_ptr<Reader> openFile(const std::string& path) override
@@ -204,6 +203,26 @@ public:
 
 private:
 	ApfsDir& dir() const { return *m_mount->directory; }
+
+	template <typename EntryStat>
+	std::map<std::string, struct stat> list(const std::string& path, EntryStat entryStat)
+	{
+		std::lock_guard<std::mutex> lock(m_mount->mutex);
+		std::vector<ApfsDir::DirRec> records;
+		const auto id = resolve(path);
+		if (!dir().ListDirectory(records, id))
+			throw io_error("Unable to list the APFS directory");
+		std::map<std::string, struct stat> result;
+		result.emplace(".", statInode(id));
+		result.emplace("..", statInode(id == 2 ? id : lookupInode(id).parent_id));
+		// Who lists a directory usually looks at its files next
+		const auto prefix = path.back() == '/' ? path : path + '/';
+		for (const auto& entry : records) {
+			result.emplace(entry.name, entryStat(entry));
+			m_ids.store(prefix + entry.name, entry.file_id);
+		}
+		return result;
+	}
 
 	uint64_t resolve(const std::string& path)
 	{

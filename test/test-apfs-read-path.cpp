@@ -77,6 +77,16 @@ static int checkVolume(const DiskImage& image)
 			!S_ISREG(volume->stat("/hello.txt").st_mode) || !S_ISLNK(volume->stat("/link.txt").st_mode))
 		return fail("directory and file metadata");
 
+	const auto names = volume->listNames("/");
+	if (names.size() != listing.size())
+		return fail("names of a listing");
+	for (const auto& entry : names) {
+		const auto full = listing.find(entry.first);
+		if (full == listing.end() || entry.second.st_ino != full->second.st_ino ||
+				(entry.second.st_mode & S_IFMT) != (full->second.st_mode & S_IFMT))
+			return fail("inode numbers and types of a listing");
+	}
+
 	const auto file = volume->openFile("/hello.txt");
 	constexpr char expected[] = "Darling APFS fixture\n";
 	char contents[64] = {}, end[4] = {};
@@ -91,9 +101,9 @@ static int checkVolume(const DiskImage& image)
 		return fail("symlink");
 
 	const auto attr = volume->getXattr("/hello.txt", "org.darling.test");
-	const auto names = volume->listXattr("/hello.txt");
+	const auto attributes = volume->listXattr("/hello.txt");
 	if (std::string(attr.begin(), attr.end()) != "metadata" ||
-			std::find(names.begin(), names.end(), "org.darling.test") == names.end())
+			std::find(attributes.begin(), attributes.end(), "org.darling.test") == attributes.end())
 		return fail("extended attribute");
 
 	// A missing attribute is an answer here, not an exception
