@@ -16,7 +16,7 @@
 #include <elfcalls.h>
 
 #define main main_fuse
-#define BEFORE_MOUNT_EXTRA ops.init = mountReady
+#define BEFORE_MOUNT_EXTRA g_start = mountReady
 static void* mountReady(struct fuse_conn_info* conn);
 #include "main-fuse.cpp"
 #undef main

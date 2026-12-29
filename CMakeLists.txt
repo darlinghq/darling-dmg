@@ -213,6 +213,24 @@ if (WITH_DMG_TESTS)
 	target_link_libraries(FuseBSDFlagsTest -lfuse dmg)
 	add_test(NAME FuseBSDFlagsTest COMMAND FuseBSDFlagsTest)
 
+	add_executable(FuseNodesTest test/test-fuse-nodes.cpp)
+	target_include_directories(FuseNodesTest PRIVATE src)
+	add_test(NAME FuseNodesTest COMMAND FuseNodesTest)
+
+	# With a real mount, where the host allows one
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND APFS_FUSE_SOURCE_DIR)
+		add_executable(FuseListingTest test/test-fuse-listing.cpp)
+		add_test(NAME FuseMountTest COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/test/test-fuse-mount.sh" $<TARGET_FILE:darling-dmg>
+			"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg" $<TARGET_FILE:FuseListingTest>)
+		add_executable(FuseOldKernel test/test-fuse-old-kernel.cpp)
+		target_include_directories(FuseOldKernel PRIVATE src)
+		target_link_libraries(FuseOldKernel -lfuse dmg)
+		add_executable(FuseFailuresTest test/test-fuse-failures.cpp)
+		add_test(NAME FuseOldKernelTest COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/test/test-fuse-mount.sh" $<TARGET_FILE:FuseOldKernel>
+			"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/apfs-lzfse.dmg" $<TARGET_FILE:FuseListingTest> $<TARGET_FILE:FuseFailuresTest>)
+		set_tests_properties(FuseMountTest FuseOldKernelTest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+	endif ()
+
 	# stat_xlate.h has the layouts of these hosts
 	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$"
 			AND CMAKE_SIZEOF_VOID_P EQUAL 8)
