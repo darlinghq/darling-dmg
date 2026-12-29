@@ -125,6 +125,7 @@ public:
 		: m_mount(std::make_shared<Mount>(partition)) {}
 
 	const char* filesystemKind() const override { return "apfs"; }
+	bool xattrsAreComplete() const override { return true; }
 	std::string volumeName() override { return m_mount->volume->name(); }
 	uint32_t blockSize() const override { return m_mount->container.GetBlocksize(); }
 

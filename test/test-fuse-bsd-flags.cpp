@@ -24,6 +24,8 @@ public:
 	std::shared_ptr<Reader> openFile(const std::string&) override { ++g_questions; return nullptr; }
 	std::vector<std::string> listXattr(const std::string&) override { ++g_questions; return {}; }
 	std::vector<uint8_t> getXattr(const std::string&, const std::string&) override { ++g_questions; return {1, 2, 3}; }
+	bool xattrsAreComplete() const override { return m_complete; }
+	bool m_complete = false;
 };
 
 int check(const char* what, int result, int expected, int questions)
@@ -37,7 +39,8 @@ int check(const char* what, int result, int expected, int questions)
 
 int main()
 {
-	g_volume = std::make_shared<CountingVolume>();
+	const auto volume = std::make_shared<CountingVolume>();
+	g_volume = volume;
 	char buffer[64];
 	int failed = 0;
 	failed |= check("flags of a file", hfs_getxattr("/x", "user.darling.bsdflags", buffer, 4), -ENODATA, 0);
@@ -45,5 +48,11 @@ int main()
 	failed |= check("size of the flags", hfs_getxattr("/x", "user.darling.bsdflags", nullptr, 0), -ENODATA, 0);
 	failed |= check("another attribute", hfs_getxattr("/x", "user.com.example", buffer, sizeof(buffer)), 3, 1);
 	failed |= check("a longer name", hfs_getxattr("/x", "user.darling.bsdflags2", buffer, sizeof(buffer)), 3, 2);
+	// Whether the volume has all attributes itself: the same answer for each file, without a question about it. On a
+	// volume that says no the name is an attribute as any other (which this one has).
+	volume->m_complete = true;
+	failed |= check("complete attributes", hfs_getxattr("/x", "darling.volume.xattrs", buffer, sizeof(buffer)), 1, 2);
+	volume->m_complete = false;
+	failed |= check("incomplete attributes", hfs_getxattr("/x", "darling.volume.xattrs", buffer, sizeof(buffer)), 3, 3);
 	return failed;
 }
