@@ -3,6 +3,11 @@
 #define FUSE_USE_VERSION 26
 
 #include <fuse.h>
+#ifdef DARLING
+#	include <fuse_lowlevel.h>
+#elif !defined(__APPLE__)
+#	include <fuse/fuse_lowlevel.h>
+#endif
 
 static void showHelp(const char* argv0);
 static void openDisk(const char* path);

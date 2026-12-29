@@ -15,6 +15,7 @@
 #include "CachedReader.h"
 #include "exceptions.h"
 #include "DiskImage.h"
+#include "fuse-nodes.h"
 #ifdef DARLING
 #	include <darling-dmg/darling_dmg.h>
 #	include "stat_xlate.h"
@@ -52,84 +53,6 @@ static int g_imageFd = -1;
 static bool g_noBrowse = false;
 static const char* g_backingImagePath = nullptr;
 #endif
-
-int main(int argc, const char** argv)
-{
-	try
-	{
-		struct fuse_operations ops;
-		struct fuse_args args = FUSE_ARGS_INIT(0, NULL);
-	
-		if (argc < 3)
-		{
-			showHelp(argv[0]);
-			return 1;
-		}
-	
-		openDisk(argv[1]);
-	
-		memset(&ops, 0, sizeof(ops));
-	
-		ops.init = startCacheExpiry;
-		ops.getattr = hfs_getattr;
-		ops.open = hfs_open;
-		ops.read = hfs_read;
-		ops.release = hfs_release;
-		//ops.opendir = hfs_opendir;
-		ops.readdir = hfs_readdir;
-		ops.readlink = hfs_readlink;
-		//ops.releasedir = hfs_releasedir;
-		ops.getxattr = hfs_getxattr;
-		ops.listxattr = hfs_listxattr;
-		ops.statfs = hfs_statfs;
-	
-		for (int i = 0; i < argc; i++)
-		{
-			if (i == 1)
-				;
-			else
-				fuse_opt_add_arg(&args, argv[i]);
-		}
-		fuse_opt_add_arg(&args, "-oro");
-		// The volume is read-only and never changes while mounted, so what the kernel has learned about it stays valid,
-		// also that a file does not exist. The kernel still drops what it has no memory for.
-		fuse_opt_add_arg(&args, "-okernel_cache,entry_timeout=86400,negative_timeout=86400,attr_timeout=86400");
-		// The volume's own file identifiers (APFS inode ids, HFS catalog node ids) become the inode numbers. Without
-		// this the host kernel numbers the files in the order they are first looked up, so the same file has a
-		// different inode in every mount and in the directory listing, and programs that remember files by
-		// device-independent identity (dyld cache validation, backup and sync tools) never see a match.
-		fuse_opt_add_arg(&args, "-ouse_ino");
-		fuse_opt_add_arg(&args, "-s");
-	
-#ifndef BEFORE_MOUNT_EXTRA // the mount helper reports through its stderr, which must only carry errors
-		std::cerr << "Everything looks OK, disk mounted\n";
-#endif
-
-#ifdef BEFORE_MOUNT_EXTRA // Darling only
-		BEFORE_MOUNT_EXTRA;
-#endif
-
-		return fuse_main(args.argc, args.argv, &ops, 0);
-	}
-	catch (const file_not_found_error& e)
-	{
-		// The image could not be opened, so nothing is known about its contents.
-		std::cerr << "Error: " << e.what() << std::endl;
-		return 1;
-	}
-	catch (const std::exception& e)
-	{
-		std::cerr << "Error: " << e.what() << std::endl;
-		std::cerr << std::endl;
-
-		std::cerr << "Possible reasons:\n"
-			"1) The file is corrupt.\n"
-			"2) The file is not really a DMG file, although it resembles one.\n"
-			"3) There is a bug in darling-dmg.\n";
-
-		return 1;
-	}
-}
 
 void showHelp(const char* argv0)
 {
@@ -469,4 +392,367 @@ int hfs_listxattr(const char* path, char* buffer, size_t size)
 			memcpy(buffer, output.data(), output.size());
 		return output.size();
 	});
+}
+
+#if !defined(__APPLE__) || defined(DARLING)
+#define LOW_LEVEL_FUSE
+// The file system as the kernel sees it: requests name files by the numbers in g_nodes, and the functions above, which
+// take paths, answer them. libfuse's path interface does the same, but it opens and releases each directory in two
+// requests of their own, and each listing of it again in two or more. Here the answer to the first open is that there is
+// nothing to open. The kernel then sends no such request any more and keeps the listings, as it does the attributes.
+static FuseNodes g_nodes;
+static void* (*g_start)(struct fuse_conn_info*) = startCacheExpiry;
+static bool g_openDirectories = true;
+static int g_uid = -1, g_gid = -1;
+
+static constexpr double UNCHANGED = 86400; // seconds that an answer is valid: always, the volume is read-only
+
+// libfuse is the host's, so these have its layouts
+#ifdef DARLING
+typedef linux_stat HostStat;
+struct HostEntry
+{
+	fuse_ino_t ino;
+	unsigned long generation;
+	linux_stat attr;
+	double attr_timeout, entry_timeout;
+};
+static int hostError(int error) { return bsd_errno_to_linux(error); }
+#else
+typedef struct stat HostStat;
+typedef struct fuse_entry_param HostEntry;
+static int hostError(int error) { return error; }
+#endif
+
+static int nodeAttributes(const std::string& path, HostStat& st)
+{
+	if (path.empty())
+		return -hostError(ESTALE);
+	const int result = hfs_getattr(path.c_str(), reinterpret_cast<struct stat*>(&st));
+	if (g_uid >= 0)
+		st.st_uid = g_uid;
+	if (g_gid >= 0)
+		st.st_gid = g_gid;
+	return result;
+}
+
+static void nodeInit(void*, struct fuse_conn_info* conn)
+{
+	// Linux 5.1, protocol 7.29, takes ENOSYS for an answer to opendir
+	g_openDirectories = conn->proto_major == 7 && conn->proto_minor < 29;
+	g_start(conn);
+}
+
+static void nodeLookup(fuse_req_t req, fuse_ino_t parent, const char* name)
+{
+	HostEntry entry{};
+	const int result = nodeAttributes(g_nodes.path(parent, name), entry.attr);
+	entry.attr_timeout = entry.entry_timeout = UNCHANGED;
+	if (result == -hostError(ENOENT))
+		entry.attr = HostStat{}; // number 0: the kernel remembers that there is no such file
+	else if (result < 0)
+	{
+		fuse_reply_err(req, -result);
+		return;
+	}
+	else
+	{
+		const FuseNodes::Found node = g_nodes.lookup(parent, name);
+		entry.ino = node.id;
+		entry.generation = node.generation;
+	}
+	if (fuse_reply_entry(req, reinterpret_cast<struct fuse_entry_param*>(&entry)) != 0 && entry.ino != 0)
+		g_nodes.forget(entry.ino, 1); // the kernel did not get it
+}
+
+static void nodeForget(fuse_req_t req, fuse_ino_t node, unsigned long lookups)
+{
+	g_nodes.forget(node, lookups);
+	fuse_reply_none(req);
+}
+
+static void nodeForgetMany(fuse_req_t req, size_t count, struct fuse_forget_data* forgets)
+{
+	for (size_t i = 0; i < count; i++)
+		g_nodes.forget(forgets[i].ino, forgets[i].nlookup);
+	fuse_reply_none(req);
+}
+
+static void nodeGetattr(fuse_req_t req, fuse_ino_t node, struct fuse_file_info*)
+{
+	HostStat st{};
+	const int result = nodeAttributes(g_nodes.path(node), st);
+	if (result < 0)
+		fuse_reply_err(req, -result);
+	else
+		fuse_reply_attr(req, reinterpret_cast<struct stat*>(&st), UNCHANGED);
+}
+
+static void nodeReadlink(fuse_req_t req, fuse_ino_t node)
+{
+	char target[4097];
+	const int result = hfs_readlink(g_nodes.path(node).c_str(), target, sizeof(target));
+	if (result < 0)
+		fuse_reply_err(req, -result);
+	else
+		fuse_reply_readlink(req, target);
+}
+
+static void nodeOpen(fuse_req_t req, fuse_ino_t node, struct fuse_file_info* info)
+{
+	const std::string path = g_nodes.path(node);
+	const int result = hfs_open(path.c_str(), info);
+	if (result < 0)
+	{
+		fuse_reply_err(req, -result);
+		return;
+	}
+	info->keep_cache = 1;
+	if (fuse_reply_open(req, info) != 0)
+		hfs_release(path.c_str(), info);
+}
+
+static void nodeRead(fuse_req_t req, fuse_ino_t, size_t size, off_t offset, struct fuse_file_info* info)
+{
+	static std::vector<char> buffer; // one thread answers all requests
+	if (buffer.size() < size)
+		buffer.resize(size);
+	const int result = hfs_read(nullptr, buffer.data(), size, offset, info);
+	if (result < 0)
+		fuse_reply_err(req, -result);
+	else
+		fuse_reply_buf(req, buffer.data(), result);
+}
+
+static void nodeRelease(fuse_req_t req, fuse_ino_t, struct fuse_file_info* info)
+{
+	fuse_reply_err(req, -hfs_release(nullptr, info));
+}
+
+static void nodeOpendir(fuse_req_t req, fuse_ino_t, struct fuse_file_info* info)
+{
+	if (g_openDirectories)
+		fuse_reply_open(req, info);
+	else
+		fuse_reply_err(req, hostError(ENOSYS));
+}
+
+static void nodeReleasedir(fuse_req_t req, fuse_ino_t, struct fuse_file_info*)
+{
+	fuse_reply_err(req, 0);
+}
+
+static void nodeReaddir(fuse_req_t req, fuse_ino_t node, size_t size, off_t offset, struct fuse_file_info* info)
+{
+	typedef std::vector<std::pair<std::string, HostStat>> Listing;
+	// What the last request had no room for. The order of a listing is always the same, so an offset is also valid when
+	// another directory was read in between.
+	static Listing listing;
+	static fuse_ino_t listed = 0;
+
+	if (listed != node || offset == 0)
+	{
+		listed = 0;
+		listing.clear();
+		const auto add = [](void* to, const char* name, const struct stat* st, off_t) -> int {
+			static_cast<Listing*>(to)->emplace_back(name, *reinterpret_cast<const HostStat*>(st));
+			return 0;
+		};
+		const std::string path = g_nodes.path(node);
+		const int result = path.empty() ? -hostError(ESTALE) : hfs_readdir(path.c_str(), &listing, add, 0, info);
+		if (result < 0)
+		{
+			fuse_reply_err(req, -result);
+			return;
+		}
+		listed = node;
+	}
+
+	std::vector<char> buffer(size);
+	size_t used = 0;
+	for (uint64_t i = offset; i < listing.size(); i++)
+	{
+		const size_t length = fuse_add_direntry(req, buffer.data() + used, size - used, listing[i].first.c_str(),
+			reinterpret_cast<const struct stat*>(&listing[i].second), i + 1);
+		if (length > size - used)
+			break;
+		used += length;
+	}
+	fuse_reply_buf(req, buffer.data(), used);
+}
+
+static void replyXattr(fuse_req_t req, int result, const std::vector<char>& value, size_t size)
+{
+	if (result < 0)
+		fuse_reply_err(req, -result);
+	else if (size == 0)
+		fuse_reply_xattr(req, result);
+	else
+		fuse_reply_buf(req, value.data(), result);
+}
+
+static void nodeGetxattr(fuse_req_t req, fuse_ino_t node, const char* name, size_t size)
+{
+	std::vector<char> value(size);
+	replyXattr(req, hfs_getxattr(g_nodes.path(node).c_str(), name, size ? value.data() : nullptr, size), value, size);
+}
+
+static void nodeListxattr(fuse_req_t req, fuse_ino_t node, size_t size)
+{
+	std::vector<char> value(size);
+	replyXattr(req, hfs_listxattr(g_nodes.path(node).c_str(), size ? value.data() : nullptr, size), value, size);
+}
+
+static void nodeStatfs(fuse_req_t req, fuse_ino_t)
+{
+#ifdef DARLING
+	linux_statvfs usage{};
+#else
+	struct statvfs usage{};
+#endif
+	const int result = hfs_statfs("/", reinterpret_cast<struct statvfs*>(&usage));
+	if (result < 0)
+		fuse_reply_err(req, -result);
+	else
+		fuse_reply_statfs(req, reinterpret_cast<struct statvfs*>(&usage));
+}
+
+static int runFileSystem(struct fuse_args* args)
+{
+	struct Owner
+	{
+		int uid, gid;
+	} owner = {-1, -1};
+	const struct fuse_opt options[] = {
+		{"uid=%d", offsetof(Owner, uid), 0},
+		{"gid=%d", offsetof(Owner, gid), 0},
+		FUSE_OPT_END
+	};
+	char* mountPoint = nullptr;
+	int foreground = 0, result = -1;
+	if (fuse_opt_parse(args, &owner, options, nullptr) != 0 || fuse_parse_cmdline(args, &mountPoint, nullptr, &foreground) != 0 || !mountPoint)
+		return 1;
+	g_uid = owner.uid;
+	g_gid = owner.gid;
+
+	struct fuse_lowlevel_ops ops;
+	memset(&ops, 0, sizeof(ops));
+	ops.init = nodeInit;
+	ops.lookup = nodeLookup;
+	ops.forget = nodeForget;
+	ops.forget_multi = nodeForgetMany;
+	ops.getattr = nodeGetattr;
+	ops.readlink = nodeReadlink;
+	ops.open = nodeOpen;
+	ops.read = nodeRead;
+	ops.release = nodeRelease;
+	ops.opendir = nodeOpendir;
+	ops.readdir = nodeReaddir;
+	ops.releasedir = nodeReleasedir;
+	ops.getxattr = nodeGetxattr;
+	ops.listxattr = nodeListxattr;
+	ops.statfs = nodeStatfs;
+
+	if (struct fuse_chan* channel = fuse_mount(mountPoint, args))
+	{
+		if (struct fuse_session* session = fuse_lowlevel_new(args, &ops, sizeof(ops), nullptr))
+		{
+			if (fuse_daemonize(foreground) == 0 && fuse_set_signal_handlers(session) == 0)
+			{
+				fuse_session_add_chan(session, channel);
+				result = fuse_session_loop(session);
+				fuse_remove_signal_handlers(session);
+				fuse_session_remove_chan(channel);
+			}
+			fuse_session_destroy(session);
+		}
+		fuse_unmount(mountPoint, channel);
+	}
+	free(mountPoint);
+	return result == 0 ? 0 : 1;
+}
+#endif
+
+int main(int argc, const char** argv)
+{
+	try
+	{
+		struct fuse_args args = FUSE_ARGS_INIT(0, NULL);
+	
+		if (argc < 3)
+		{
+			showHelp(argv[0]);
+			return 1;
+		}
+	
+		openDisk(argv[1]);
+	
+		for (int i = 0; i < argc; i++)
+		{
+			if (i == 1)
+				;
+			else
+				fuse_opt_add_arg(&args, argv[i]);
+		}
+		fuse_opt_add_arg(&args, "-oro");
+#ifndef LOW_LEVEL_FUSE
+		// The volume is read-only and never changes while mounted, so what the kernel has learned about it stays valid,
+		// also that a file does not exist. The kernel still drops what it has no memory for.
+		fuse_opt_add_arg(&args, "-okernel_cache,entry_timeout=86400,negative_timeout=86400,attr_timeout=86400");
+		// The volume's own file identifiers (APFS inode ids, HFS catalog node ids) become the inode numbers. Without
+		// this the host kernel numbers the files in the order they are first looked up, so the same file has a
+		// different inode in every mount and in the directory listing, and programs that remember files by
+		// device-independent identity (dyld cache validation, backup and sync tools) never see a match.
+		fuse_opt_add_arg(&args, "-ouse_ino");
+		fuse_opt_add_arg(&args, "-s");
+#endif
+
+#ifndef BEFORE_MOUNT_EXTRA // the mount helper reports through its stderr, which must only carry errors
+		std::cerr << "Everything looks OK, disk mounted\n";
+#endif
+
+#ifdef BEFORE_MOUNT_EXTRA // Darling only
+		BEFORE_MOUNT_EXTRA;
+#endif
+
+#ifdef LOW_LEVEL_FUSE
+		return runFileSystem(&args);
+#else
+		struct fuse_operations ops;
+		memset(&ops, 0, sizeof(ops));
+
+		ops.init = startCacheExpiry;
+		ops.getattr = hfs_getattr;
+		ops.open = hfs_open;
+		ops.read = hfs_read;
+		ops.release = hfs_release;
+		//ops.opendir = hfs_opendir;
+		ops.readdir = hfs_readdir;
+		ops.readlink = hfs_readlink;
+		//ops.releasedir = hfs_releasedir;
+		ops.getxattr = hfs_getxattr;
+		ops.listxattr = hfs_listxattr;
+		ops.statfs = hfs_statfs;
+
+		return fuse_main(args.argc, args.argv, &ops, 0);
+#endif
+	}
+	catch (const file_not_found_error& e)
+	{
+		// The image could not be opened, so nothing is known about its contents.
+		std::cerr << "Error: " << e.what() << std::endl;
+		return 1;
+	}
+	catch (const std::exception& e)
+	{
+		std::cerr << "Error: " << e.what() << std::endl;
+		std::cerr << std::endl;
+
+		std::cerr << "Possible reasons:\n"
+			"1) The file is corrupt.\n"
+			"2) The file is not really a DMG file, although it resembles one.\n"
+			"3) There is a bug in darling-dmg.\n";
+
+		return 1;
+	}
 }
