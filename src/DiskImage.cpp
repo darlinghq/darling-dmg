@@ -9,6 +9,7 @@
 #include "APFSReadOnlyVolume.h"
 #endif
 #include "AppleDisk.h"
+#include "DARTImage.h"
 #include "GPTDisk.h"
 #include "DMGDisk.h"
 #include "FileReader.h"
@@ -183,6 +184,8 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 	}
 	if (auto twoIMG = open2IMG(content))
 		content = std::move(twoIMG);
+	if (auto dart = openDARTImage(content))
+		content = std::move(dart);
 
 	if (auto moof = MOOFReader::open(content))
 	{
