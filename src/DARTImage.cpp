@@ -9,7 +9,8 @@
 
 // Layout of a DART image, as observed on DART images (black-box, public sample files):
 //   byte 0: compression (0 run-length, 1 LZH, 2 none); byte 1: source disk type; bytes 2-3: disk size in KB;
-//   then one big-endian 16-bit compressed length per chunk (40 chunks for 400K/800K disks, 72 for 1440K);
+//   then a table of big-endian 16-bit compressed lengths, one per chunk (40 entries for 400K and 800K disks,
+//   72 for 1440K; a 400K disk has 20 chunks and the other entries are 0);
 //   then the chunks. A chunk decodes to 20480 bytes of sectors followed by 480 bytes of sector tags.
 // The LZH coding is LZSS over a 4096-byte window with an adaptive Huffman code for literals and match lengths
 // and a fixed prefix code for match distances (the public-domain "LZHUF" scheme of Yoshizaki, Okumura and
@@ -218,19 +219,20 @@ std::shared_ptr<Reader> openDARTImage(const std::shared_ptr<Reader>& file)
 	if (file->read(header, sizeof(header), 0) != sizeof(header))
 		return nullptr;
 	const unsigned compression = header[0], sizeKB = header[2] << 8 | header[3];
-	const size_t chunks = sizeKB == 1440 ? 72 : (sizeKB == 400 || sizeKB == 800) ? 40 : 0;
+	const size_t entries = sizeKB == 1440 ? 72 : (sizeKB == 400 || sizeKB == 800) ? 40 : 0;
+	const size_t chunks = sizeKB * 1024 / ChunkData;
 	// The fields are few and small, so the chunk length table must account for the whole file as well.
-	if (compression > 2 || chunks == 0)
+	if (compression > 2 || entries == 0)
 		return nullptr;
-	std::vector<uint8_t> table(chunks * 2);
+	std::vector<uint8_t> table(entries * 2);
 	if (file->read(table.data(), table.size(), sizeof(header)) != int32_t(table.size()))
 		return nullptr;
 	uint64_t total = 0;
-	std::vector<uint32_t> lengths(chunks);
-	for (size_t i = 0; i < chunks; i++)
+	std::vector<uint32_t> lengths(entries);
+	for (size_t i = 0; i < entries; i++)
 	{
 		lengths[i] = table[2 * i] << 8 | table[2 * i + 1];
-		if (lengths[i] > ChunkSize)
+		if (lengths[i] > ChunkSize || (i >= chunks && lengths[i] != 0))
 			return nullptr;
 		total += lengths[i];
 	}
@@ -240,7 +242,7 @@ std::shared_ptr<Reader> openDARTImage(const std::shared_ptr<Reader>& file)
 	if (compression != 1)
 		throw function_not_implemented_error("Only LZH-compressed DART images are supported");
 
-	std::vector<uint8_t> disk(chunks * ChunkData);
+	std::vector<uint8_t> disk(sizeKB * 1024);
 	std::vector<uint8_t> chunk, decoded(ChunkSize);
 	uint64_t offset = first;
 	for (size_t i = 0; i < chunks; i++)

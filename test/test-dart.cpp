@@ -220,13 +220,14 @@ Bytes encodeChunk(const uint8_t* data, bool useMatches)
 
 Bytes makeDART(const Bytes& hfs, unsigned sizeKB, bool useMatches)
 {
-	const size_t chunks = sizeKB == 1440 ? 72 : 40;
+	const size_t entries = sizeKB == 1440 ? 72 : 40;
+	const size_t chunks = sizeKB * 1024 / ChunkData;
 	Bytes disk(sizeKB * 1024);
 	check(hfs.size() <= disk.size(), "fixture larger than the floppy");
 	std::copy(hfs.begin(), hfs.end(), disk.begin());
 	Bytes image = {1, 4, uint8_t(sizeKB >> 8), uint8_t(sizeKB)};
 	Bytes body;
-	image.resize(4 + chunks * 2);
+	image.resize(4 + entries * 2);
 	for (size_t i = 0; i < chunks; i++)
 	{
 		Bytes plain(ChunkSize, 0);
@@ -291,6 +292,22 @@ void expectError(const Bytes& file, const std::string& message, const std::strin
 	check(false, name + ": opened");
 }
 
+// The 800K fixture as a 400K volume: its files lie in the first half, so fewer allocation blocks and the alternate
+// master directory block at the new end are all that changes.
+Bytes shrinkTo400K(const Bytes& hfs)
+{
+	Bytes disk(hfs.begin(), hfs.begin() + 400 * 1024);
+	const auto reduce = [&](size_t offset, unsigned by) {
+		const unsigned value = (disk[offset] << 8 | disk[offset + 1]) - by;
+		disk[offset] = value >> 8;
+		disk[offset + 1] = value;
+	};
+	reduce(1024 + 18, 800); // drNmAlBlks, 512 byte blocks
+	reduce(1024 + 34, 800); // drFreeBks
+	std::copy(disk.begin() + 1024, disk.begin() + 1536, disk.end() - 1024);
+	return disk;
+}
+
 void run(const Bytes& hfs)
 {
 	const Bytes literals = makeDART(hfs, 800, false);
@@ -298,8 +315,14 @@ void run(const Bytes& hfs)
 	check(matched.size() < literals.size(), "the matches did not shrink the image");
 	expectOpens(literals, "literals only");
 	expectOpens(matched, "with matches");
+	const Bytes small = makeDART(shrinkTo400K(hfs), 400, true);
+	expectOpens(small, "400K");
 
 	const std::string unsupported = "Unsupported file format";
+	Bytes extra = small;
+	extra[4 + 20 * 2 + 1] = 1;
+	extra.push_back(0);
+	expectError<function_not_implemented_error>(extra, unsupported, "400K image with a 21st chunk");
 	Bytes bad = matched;
 	bad.push_back(0);
 	expectError<function_not_implemented_error>(bad, unsupported, "trailing bytes");
