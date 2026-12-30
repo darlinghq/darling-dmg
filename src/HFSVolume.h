@@ -20,6 +20,7 @@ public:
 	
 	void usage(uint64_t& totalBytes, uint64_t& freeBytes) const;
 	uint32_t blockSize() const;
+	void itemCounts(uint32_t& files, uint32_t& folders) const;
 	HFSCatalogBTree* rootCatalogTree();
 	std::string volumeName(); // see HFSCatalogBTree::volumeName
 

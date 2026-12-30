@@ -149,7 +149,7 @@ struct stat entryStat(const Entry& entry, bool resource)
 	result.st_nlink = entry.directory ? 2 : 1;
 	result.st_blksize = 512;
 	result.st_atime = result.st_mtime = result.st_ctime = toUnixTime(entry.modified);
-#if defined(__APPLE__) && !defined(DARLING)
+#ifdef __APPLE__
 	result.st_birthtime = toUnixTime(entry.created);
 #endif
 	if (!entry.directory)
@@ -187,6 +187,12 @@ public:
 	{
 		totalBytes = uint64_t(m_storage.totalBlocks()) * blockSize();
 		freeBytes = uint64_t(m_storage.freeBlocks()) * blockSize();
+	}
+	bool itemCounts(uint32_t& files, uint32_t& folders) const override
+	{
+		files = m_storage.fileCount();
+		folders = m_storage.folderCount();
+		return true;
 	}
 
 	struct stat statPath(const std::string& path) override

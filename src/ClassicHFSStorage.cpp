@@ -141,6 +141,8 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 	m_blockSize = be(mdb.drAlBlkSiz);
 	m_totalBlocks = be(mdb.drNmAlBlks);
 	m_freeBlocks = be(mdb.drFreeBks);
+	m_fileCount = be(mdb.drFilCnt);
+	m_folderCount = be(mdb.drDirCnt);
 	const uint64_t backingLength = m_reader->length();
 	if (m_blockSize == 0 || m_blockSize % sectorSize != 0 || m_totalBlocks == 0 || m_freeBlocks > m_totalBlocks ||
 			m_allocationBase < mdbOffset + sectorSize || m_allocationBase > backingLength)

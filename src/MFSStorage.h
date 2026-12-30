@@ -47,6 +47,7 @@ public:
 	uint32_t blockSize() const { return m_blockSize; }
 	uint32_t totalBlocks() const { return m_totalBlocks; }
 	uint32_t freeBlocks() const { return m_freeBlocks; }
+	uint32_t fileCount() const { return m_fileCount; }
 	const std::vector<Entry>& entries() const { return m_entries; }
 	std::shared_ptr<Reader> openFork(const ForkInfo& fork) const;
 
@@ -61,6 +62,7 @@ private:
 	uint32_t m_blockSize = 0;
 	uint32_t m_totalBlocks = 0;
 	uint32_t m_freeBlocks = 0;
+	uint32_t m_fileCount = 0;
 	std::vector<uint8_t> m_allocationMap;
 	std::vector<Entry> m_entries;
 };

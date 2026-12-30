@@ -33,6 +33,8 @@ public:
 	uint32_t blockSize() const { return m_blockSize; }
 	uint32_t totalBlocks() const { return m_totalBlocks; }
 	uint32_t freeBlocks() const { return m_freeBlocks; }
+	uint32_t fileCount() const { return m_fileCount; }
+	uint32_t folderCount() const { return m_folderCount; }
 	std::shared_ptr<Reader> catalogReader() const;
 	std::shared_ptr<Reader> openFork(uint32_t cnid, bool resourceFork, const ForkInfo& fork) const;
 
@@ -43,6 +45,8 @@ private:
 	uint32_t m_blockSize = 0;
 	uint32_t m_totalBlocks = 0;
 	uint32_t m_freeBlocks = 0;
+	uint32_t m_fileCount = 0;
+	uint32_t m_folderCount = 0;
 	ForkInfo m_catalog{};
 	std::unique_ptr<BTree> m_overflow;
 };

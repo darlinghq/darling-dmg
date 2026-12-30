@@ -50,6 +50,13 @@ static std::string g_volumeName;
 // Its size and free space, for statfs.
 static uint32_t g_blockSize;
 static uint64_t g_totalBytes, g_freeBytes;
+// The value of the "darling.volume.info" attribute, read by Darling's system call layer
+static struct
+{
+	uint32_t files, folders;
+	int64_t createTime;
+} g_volumeInfo;
+static bool g_hasVolumeInfo;
 #ifdef DARLING
 static int g_imageFd = -1;
 static bool g_noBrowse = false;
@@ -83,6 +90,11 @@ void openDisk(const char* path)
 	g_volumeName = g_volume->volumeName();
 	g_blockSize = g_volume->blockSize();
 	g_volume->usage(g_totalBytes, g_freeBytes);
+	g_hasVolumeInfo = g_volume->itemCounts(g_volumeInfo.files, g_volumeInfo.folders);
+#ifdef __APPLE__
+	if (g_hasVolumeInfo)
+		g_volumeInfo.createTime = g_volume->stat("/").st_birthtime;
+#endif
 }
 
 static int handle_exceptions_bsd(std::function<int()> func);
@@ -300,6 +312,13 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 		return true;
 #endif
 
+	if (g_hasVolumeInfo && strcmp(name, "darling.volume.info") == 0)
+	{
+		const uint8_t* info = reinterpret_cast<const uint8_t*>(&g_volumeInfo);
+		data.assign(info, info + sizeof(g_volumeInfo));
+		return true;
+	}
+
 	const char* value;
 	if (strcmp(name, "darling.volume.name") == 0)
 		value = g_volumeName.c_str();
@@ -375,6 +394,15 @@ int hfs_statfs(const char* path, struct statvfs* st)
 	usage.f_bfree = g_freeBytes / g_blockSize;
 	usage.f_bavail = usage.f_bfree;
 	usage.f_namemax = 255;
+	if (g_hasVolumeInfo)
+	{
+		// QUIRK: an HFS or HFS+ volume reports 2^32 - 17 as f_files, and f_files - f_ffree is the number of its files and folders.
+		// Not documented. Evidence: black-box observation on macOS 10.14.4 (tier 2), an HFS and an HFS+ disk image.
+		// Test: tests/src/file_manager_volumes.c of darlinghq/darling.
+		usage.f_files = 0xFFFFFFEF;
+		usage.f_ffree = usage.f_files - g_volumeInfo.files - g_volumeInfo.folders;
+		usage.f_favail = usage.f_ffree;
+	}
 	memcpy(st, &usage, sizeof(usage));
 	return 0;
 }
