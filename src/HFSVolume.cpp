@@ -92,6 +92,12 @@ bool HFSVolume::isHFSPlus(std::shared_ptr<Reader> reader)
 	return be(header.signature) == HFSP_SIGNATURE || be(header.signature) == HFSX_SIGNATURE;
 }
 
+void HFSVolume::itemCounts(uint32_t& files, uint32_t& folders) const
+{
+	files = be(m_header.fileCount);
+	folders = be(m_header.folderCount);
+}
+
 uint32_t HFSVolume::blockSize() const
 {
 	return be(m_header.blockSize);

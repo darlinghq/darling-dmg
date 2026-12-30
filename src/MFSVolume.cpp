@@ -61,7 +61,7 @@ struct stat fileStat(const Entry& entry, bool resource)
 	result.st_nlink = 1;
 	result.st_blksize = 512;
 	result.st_atime = result.st_mtime = result.st_ctime = toUnixTime(entry.modified);
-#if defined(__APPLE__) && !defined(DARLING)
+#ifdef __APPLE__
 	result.st_birthtime = toUnixTime(entry.created);
 #endif
 	const ForkInfo& fork = entry.fork(resource);
@@ -112,6 +112,13 @@ public:
 	{
 		totalBytes = uint64_t(m_storage.totalBlocks()) * blockSize();
 		freeBytes = uint64_t(m_storage.freeBlocks()) * blockSize();
+	}
+	bool itemCounts(uint32_t& files, uint32_t& folders) const override
+	{
+		// MFS has no folders
+		files = m_storage.fileCount();
+		folders = 0;
+		return true;
 	}
 
 	std::map<std::string, struct stat> listDirectory(const std::string& path) override
@@ -170,7 +177,7 @@ private:
 		result.st_blksize = 512;
 		const uint32_t modified = m_storage.backedUp() ? m_storage.backedUp() : m_storage.created();
 		result.st_atime = result.st_mtime = result.st_ctime = toUnixTime(modified);
-#if defined(__APPLE__) && !defined(DARLING)
+#ifdef __APPLE__
 		result.st_birthtime = toUnixTime(m_storage.created());
 #endif
 		return result;

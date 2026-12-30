@@ -23,6 +23,8 @@ public:
 	// "._" files (see HFSReadOnlyVolume), and on a file system without attributes other programs make such files.
 	virtual bool xattrsAreComplete() const { return false; }
 	virtual void usage(uint64_t& totalBytes, uint64_t& freeBytes) const = 0;
+	// The numbers of files and folders (the root folder is not counted) that the volume header records; false if it records none
+	virtual bool itemCounts(uint32_t& files, uint32_t& folders) const { return false; }
 
 	virtual struct stat stat(const std::string& path) = 0;
 	virtual std::map<std::string, struct stat> listDirectory(const std::string& path) = 0;

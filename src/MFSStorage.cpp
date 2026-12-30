@@ -107,6 +107,7 @@ Storage::Storage(std::shared_ptr<Reader> reader)
 	m_blockSize = bigEndian<uint32_t>(&header[20]);
 	const uint32_t allocationStart = bigEndian<uint16_t>(&header[28]);
 	m_freeBlocks = bigEndian<uint16_t>(&header[34]);
+	m_fileCount = bigEndian<uint16_t>(&header[12]);
 	const uint8_t nameLength = header[36];
 	if (nameLength == 0 || nameLength > 27)
 		throw io_error("Invalid MFS volume name length");

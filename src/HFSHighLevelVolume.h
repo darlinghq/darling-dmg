@@ -25,6 +25,7 @@ public:
 	std::string volumeName() override { return m_volume->volumeName(); }
 	uint32_t blockSize() const override { return m_volume->blockSize(); }
 	void usage(uint64_t& totalBytes, uint64_t& freeBytes) const override { m_volume->usage(totalBytes, freeBytes); }
+	bool itemCounts(uint32_t& files, uint32_t& folders) const override { m_volume->itemCounts(files, folders); return true; }
 
 	// See exceptions.h for the list of possible exceptions
 	std::map<std::string, struct stat> listDirectory(const std::string& path) override;
