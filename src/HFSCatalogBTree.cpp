@@ -191,7 +191,11 @@ std::shared_ptr<HFSPlusCatalogFileOrFolder> HFSCatalogBTree::findHFSPlusCatalogF
 		appendNameAndHFSPlusCatalogFileOrFolderFromLeafForParentIdAndName(leafPtr, be(key.parentID), elem, beContents);
 	}
 	if (beContents.size() == 0)
-		return nullptr;
+	{
+		// Names are stored decomposed, and a program may ask for the composed form, as on macOS.
+		const std::string stored = storedNameHFSPlus(elem);
+		return stored == elem ? nullptr : findHFSPlusCatalogFileOrFolderForParentIdAndName(parentID, stored);
+	}
 	if (beContents.size() > 1)
 		throw io_error("Multiple records with same name");
 	
