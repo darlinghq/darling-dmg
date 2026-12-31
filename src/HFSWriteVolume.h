@@ -137,7 +137,8 @@ public:
 		XattrMode mode = XattrMode::Set);
 	void removeXattr(const std::string& path, const std::string& name);
 
-	std::vector<std::string> listXattr(const Reference& entry);
+	// The attributes of up to largest bytes.
+	std::vector<std::string> listXattr(const Reference& entry, uint64_t largest = UINT64_MAX);
 	std::vector<uint8_t> getXattr(const Reference& entry, const std::string& name);
 	void setXattr(const Reference& entry, const std::string& name, const std::vector<uint8_t>& data,
 		XattrMode mode = XattrMode::Set);

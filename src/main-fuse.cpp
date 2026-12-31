@@ -17,6 +17,11 @@
 #include "exceptions.h"
 #include "DiskImage.h"
 #include "fuse-nodes.h"
+#if defined(__linux__) && !defined(DARLING)
+#	include "FuseWriteMount.h"
+#	include "HFSHighLevelVolume.h"
+#	include "HFSWriteVolume.h"
+#endif
 #ifdef DARLING
 #	include <darling-dmg/darling_dmg.h>
 #	include "FloppyAttributes.h"
@@ -69,6 +74,9 @@ void showHelp(const char* argv0)
 	std::cerr << "Usage: " << argv0 << " <file> <mount-point> [fuse args]\n\n";
 	std::cerr << ".DMG files and raw disk images can be mounted.\n";
 	std::cerr << argv0 << " mounts MFS, HFS, HFS+, HFSX, ISO 9660, and APFS (when enabled).\n";
+#if defined(__linux__) && !defined(DARLING)
+	std::cerr << "Use -o rw to request a writable HFS+/HFSX mount.\n";
+#endif
 }
 
 
@@ -78,10 +86,14 @@ void openDisk(const char* path)
 
 #ifdef DARLING
 	if (g_imageFd >= 0)
-		openDiskImage(g_imageFd, path, image);
+		openMountedDiskImage(path, image, g_imageFd);
 	else
 #endif
+#if defined(__linux__) && !defined(DARLING)
+		openMountedDiskImage(path, image);
+#else
 		openDiskImage(path, image);
+#endif
 	g_volume = image.openVolume();
 	g_disk = image.partitions;
 #ifdef DARLING
@@ -336,6 +348,23 @@ static bool volumeAttribute(const char* path, const char* name, std::vector<uint
 // would mean reading the attribute list of every file that is looked at.
 static const char BSD_FLAGS_XATTR[] = "user.darling.bsdflags";
 
+#if defined(__linux__) && !defined(DARLING)
+static bool findHostXattr(const char* path, const char* name, std::vector<uint8_t>& data)
+{
+	const auto* hfs = dynamic_cast<HFSHighLevelVolume*>(g_volume.get());
+	if (strncmp(name, "user.", 5) != 0 || !hfs || hfs->lastMountedVersion() != HFSWriteVolume::WriterVersion)
+		return g_volume->findXattr(path, name, data);
+	try
+	{
+		if (g_volume->findXattr(path, name, data))
+			return true;
+	}
+	catch (const attribute_not_found_error&) {}
+	catch (const no_data_error&) {}
+	return g_volume->findXattr(path, name + 5, data);
+}
+#endif
+
 #if defined(__APPLE__) && !defined(DARLING)
 int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen, uint32_t position)
 #else
@@ -361,7 +390,11 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 			if (!g_volume->findXattr(path, name + strlen(LINUX_XATTR_GUEST_PREFIX), data))
 				return -ENODATA;
 #else
+#if defined(__linux__)
+			if (!findHostXattr(path, name, data))
+#else
 			if (!g_volume->findXattr(path, name, data))
+#endif
 				return -ENODATA;
 #endif
 		}
@@ -765,8 +798,28 @@ int main(int argc, const char** argv)
 			return 1;
 		}
 	
+#if defined(__linux__) && !defined(DARLING)
+		const auto options = writableMountOptions(argc, argv);
+		bool refusedWrite = false;
+		if (options.writable)
+		{
+			try { return mountWritableImage(argv[1], options); }
+			catch (const StorageError& error)
+			{
+				const auto code = error.code().value();
+				if (code != EROFS && code != EACCES && code != EPERM)
+					throw;
+				std::cerr << "Mounting read-only: " << error.what() << '\n';
+				refusedWrite = true;
+			}
+		}
 		openDisk(argv[1]);
-	
+		for (const auto& argument : options.arguments)
+			if (fuse_opt_add_arg(&args, argument.c_str()) != 0)
+				throw std::bad_alloc();
+#else
+		openDisk(argv[1]);
+
 		for (int i = 0; i < argc; i++)
 		{
 			if (i == 1)
@@ -774,6 +827,7 @@ int main(int argc, const char** argv)
 			else
 				fuse_opt_add_arg(&args, argv[i]);
 		}
+#endif
 		fuse_opt_add_arg(&args, "-oro");
 #ifndef LOW_LEVEL_FUSE
 		// The volume is read-only and never changes while mounted, so what the kernel has learned about it stays valid,
@@ -788,7 +842,10 @@ int main(int argc, const char** argv)
 #endif
 
 #ifndef BEFORE_MOUNT_EXTRA // the mount helper reports through its stderr, which must only carry errors
-		std::cerr << "Everything looks OK, disk mounted\n";
+#if defined(__linux__) && !defined(DARLING)
+		if (!refusedWrite)
+#endif
+			std::cerr << "Everything looks OK, disk mounted\n";
 #endif
 
 #ifdef BEFORE_MOUNT_EXTRA // Darling only
@@ -817,6 +874,13 @@ int main(int argc, const char** argv)
 		return fuse_main(args.argc, args.argv, &ops, 0);
 #endif
 	}
+#if defined(__linux__) && !defined(DARLING)
+	catch (const StorageError& e)
+	{
+		std::cerr << "Error: " << e.what() << '\n';
+		return 1;
+	}
+#endif
 	catch (const file_not_found_error& e)
 	{
 		// The image could not be opened, so nothing is known about its contents.
