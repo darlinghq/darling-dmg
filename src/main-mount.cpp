@@ -148,7 +148,9 @@ int main(int argc, char** argv)
 		catch (const StorageError& failure)
 		{
 			const int code = failure.code().value();
-			if (code != EROFS && code != EACCES && code != EPERM)
+			// EBUSY: the image may be in use by readers only, and there can be any number of them. If a writer has
+			// it, the read-only mount below fails with the same error.
+			if (code != EROFS && code != EACCES && code != EPERM && code != EBUSY)
 			{
 				std::cerr << failure.what() << '\n';
 				reportMount(code);
