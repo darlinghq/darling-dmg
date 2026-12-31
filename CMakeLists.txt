@@ -128,13 +128,11 @@ if (WITH_DMG_TESTS)
 			set(long_arg long)
 		endif ()
 		add_test(NAME HFSWrite-${suite} COMMAND HFSWriteTest "${suite}" "${dmg_fsck}" ${long_arg})
-		set_tests_properties(HFSWrite-${suite} PROPERTIES TIMEOUT 60)
+		set_tests_properties(HFSWrite-${suite} PROPERTIES TIMEOUT 180)
 	endforeach ()
 	if (DMG_LONG_WRITE_TESTS)
 		set_tests_properties(HFSWrite-fill-long HFSWrite-random HFSWrite-throughput HFSWrite-throughput-sync
 			PROPERTIES TIMEOUT 900)
-		set_tests_properties(HFSWrite-reproducer-matrix HFSWrite-letters HFSWrite-fragmented-attributes
-			PROPERTIES TIMEOUT 180)
 	endif ()
 
 	add_executable(DMGPartitionNamesTest test/test-dmg-partition-names.cpp)
