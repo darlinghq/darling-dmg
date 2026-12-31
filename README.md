@@ -110,8 +110,8 @@ writes for both forks, file metadata, extended attributes, and free space
 queries. Paths are absolute and use a colon to represent an on-disk slash.
 Callers resolve symlinks in path traversal and enforce access using the
 calling process's credentials. Names can use up to 255 UTF-16 units after
-decomposition. HFS+ case-insensitive comparison uses an approximation of
-TN1150's historical folding table. HFSX uses binary key order.
+decomposition. HFS+ case-insensitive comparison gives the
+order of TN1150's historical folding table. HFSX uses binary key order.
 
 A second writer gets `EBUSY`. The library also refuses journaled, locked,
 inconsistent, and uncleanly unmounted volumes with `EROFS`. The
