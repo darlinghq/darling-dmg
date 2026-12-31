@@ -408,6 +408,30 @@ void otherVolumes()
 	const auto encoded = parse(true, {noise, "-format", "UDZO", "-o", area.file("encoded")});
 	runImageCommand(encoded);
 	require(readBytes(*openImagePayload(encoded.destination), 0, MiB) == Bytes(MiB, 0x5a), "wrong unknown disk contents");
+	// The disk in an image with a header of its own, not the file with the header.
+	const auto wrapped = area.file("wrapped");
+	Bytes container = {'2', 'I', 'M', 'G', 't', 'e', 's', 't', 64, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0,
+		64, 0, 0, 0, 0, 0, 0x10, 0};
+	container.resize(64);
+	container.resize(64 + MiB, 0x5a);
+	std::ofstream(wrapped, std::ios::binary).write(reinterpret_cast<const char*>(container.data()), container.size());
+	auto command = parse(true, {wrapped, "-format", "UDZO", "-o", area.file("unwrapped")});
+	runImageCommand(command);
+	const auto unwrapped = openImagePayload(command.destination);
+	require(unwrapped->length() == MiB && readBytes(*unwrapped, 0, MiB) == Bytes(MiB, 0x5a), "wrong disk from a 2IMG image");
+	// An encrypted image is no disk. Its signature is at the start, or in the last 8 bytes in the older kind.
+	for (const bool atEnd : {false, true})
+	{
+		const auto encrypted = area.file("encrypted");
+		std::string bytes(MiB, 0x33);
+		bytes.replace(atEnd ? bytes.size() - 8 : 0, 8, atEnd ? "cdsaencr" : "encrcdsa");
+		std::ofstream(encrypted, std::ios::binary) << bytes;
+		command = parse(true, {encrypted, "-format", "UDZO", "-o", area.file("decrypted")});
+		bool refused = false;
+		try { runImageCommand(command); }
+		catch (const std::exception& failure) { refused = std::string(failure.what()).find("ncrypted") != std::string::npos; }
+		require(refused && access(command.destination.c_str(), F_OK) < 0, "converted an encrypted image");
+	}
 	area.noStaging();
 	std::cout << "HFS volumes with and without a partition map and an unrecognized disk converted\n";
 }

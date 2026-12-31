@@ -168,10 +168,10 @@ int DiskImage::duplicateDescriptor(int minimum) const
 	return static_cast<FileReader&>(*file).duplicateDescriptor(minimum);
 }
 
-static void readDiskImage(std::shared_ptr<FileReader> file, std::shared_ptr<Reader> resourceFork, DiskImage& image)
+// The disk, or the UDIF image, which the file has in a container of another kind.
+static std::shared_ptr<Reader> containedImage(const std::shared_ptr<FileReader>& file,
+	const std::shared_ptr<Reader>& resourceFork)
 {
-	image = DiskImage{};
-	image.file = file;
 	std::shared_ptr<Reader> content = file;
 	if (file->isDirectory())
 	{
@@ -207,6 +207,35 @@ static void readDiskImage(std::shared_ptr<FileReader> file, std::shared_ptr<Read
 		content = std::move(twoIMG);
 	if (auto dart = openDARTImage(content))
 		content = std::move(dart);
+	return content;
+}
+
+std::shared_ptr<Reader> openWholeDisk(const std::string& path, const std::shared_ptr<FileReader>& file)
+{
+	char first[8], last[8];
+	const uint64_t length = file->isDirectory() ? 0 : file->length();
+	if (length >= sizeof(first) && file->read(first, sizeof(first), 0) == sizeof(first) &&
+			file->read(last, sizeof(last), length - sizeof(last)) == sizeof(last) &&
+			(!memcmp(first, "encrcdsa", 8) || !memcmp(last, "cdsaencr", 8)))
+		throw function_not_implemented_error("Encrypted images are not supported");
+	std::shared_ptr<Reader> fork;
+	if (!file->isDirectory() && !MacBinary::isMacBinary(file.get()))
+		fork = imageResourceFork(path);
+	auto content = containedImage(file, fork);
+	if (DMGDisk::isDMG(content))
+		return DMGDisk(content).readerForWholeImage();
+	if (auto moof = MOOFReader::open(content))
+		return moof;
+	if (auto disk = openDiskCopy42(content))
+		return disk;
+	return content;
+}
+
+static void readDiskImage(std::shared_ptr<FileReader> file, std::shared_ptr<Reader> resourceFork, DiskImage& image)
+{
+	image = DiskImage{};
+	image.file = file;
+	const std::shared_ptr<Reader> content = containedImage(file, resourceFork);
 
 	if (auto moof = MOOFReader::open(content))
 	{

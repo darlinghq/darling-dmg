@@ -27,6 +27,8 @@ struct DiskImage
 // image this code reads or has no supported volume, and the reader exceptions for damaged images.
 void openDiskImage(const char* path, DiskImage& image);
 void openDiskImage(int fd, DiskImage& image);
+// All sectors of the disk in an image of any kind which this code reads. The disk may contain anything.
+std::shared_ptr<Reader> openWholeDisk(const std::string& path, const std::shared_ptr<class FileReader>& file);
 void openMountedDiskImage(const char* path, DiskImage& image, int expectedDescriptor = -1);
 // Reopens an inherited data-fork descriptor while using path only to find its
 // extended-attribute or AppleDouble resource fork.

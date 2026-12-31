@@ -685,11 +685,7 @@ std::shared_ptr<Reader> openImagePayload(const std::string& path)
 	const int fd = file->duplicateDescriptor();
 	Descriptor descriptor(fd, "Duplicate input image descriptor");
 	auto lock = lockImageForMount(fd, file->isDirectory());
-	auto payload = file->isDirectory() ? openSparseBundle(fd) : openSparseImage(file);
-	if (!payload)
-		payload = file;
-	if (DMGDisk::isDMG(payload))
-		payload = DMGDisk(payload).readerForWholeImage();
+	auto payload = openWholeDisk(path, file);
 	// Keep the shared lock for the entire conversion.
 	struct Input
 	{
