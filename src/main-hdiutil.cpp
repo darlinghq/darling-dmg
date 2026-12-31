@@ -14,12 +14,14 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <DiskArbitration/DiskArbitration.h>
 #include <darling-dmg/darling_dmg.h>
+#include "ImageCommands.h"
 
 static void printMount(const std::string& scheme, const std::string& kind);
 
 static void printHelp();
 static int doAttach(int argc, char** argv);
 static int doDetach(int argc, char** argv);
+static int createOrConvert(int argc, char** argv, bool convert);
 
 int main(int argc, char** argv)
 {
@@ -30,6 +32,10 @@ int main(int argc, char** argv)
 		return doAttach(argc, argv);
 	else if (strcmp(argv[1], "detach") == 0)
 		return doDetach(argc, argv);
+	else if (strcmp(argv[1], "create") == 0)
+		return createOrConvert(argc, argv, false);
+	else if (strcmp(argv[1], "convert") == 0)
+		return createOrConvert(argc, argv, true);
 
 	printHelp();
 	return 1;
@@ -42,7 +48,9 @@ static void printHelp()
 		"\tattach [options] <file>\n"
 		"\t\tMounts a .dmg file <file> and prints the mount locaton\n"
 		"\tdetach [options] <mount-path>\n"
-		"\t\tUnmounts a .dmg file mounted at <mount-path>\n";
+		"\t\tUnmounts a .dmg file mounted at <mount-path>\n"
+		"\tcreate [options] <image>\n"
+		"\tconvert <image> -format <format> -o <output> [options]\n";
 
 	exit(1);
 }
@@ -159,7 +167,8 @@ static int doAttach(int argc, char** argv)
 		{ "mountroot", required_argument, NULL, 3 },
 		{ "quiet", no_argument, NULL, 4 },
 		{ "nobrowse", no_argument, NULL, 5 },
-		{ "noautoopen", no_argument, NULL, 5 },
+		{ "noautoopen", no_argument, NULL, 13 },
+		{ "readwrite", no_argument, NULL, 14 },
 		{ "mountrandom", required_argument, NULL, 6 },
 		{ "plist", no_argument, NULL, 7 },
 		{ "readonly", no_argument, NULL, 8 },
@@ -174,6 +183,7 @@ static int doAttach(int argc, char** argv)
 
 	std::string mount, dmg, mountroot;
 	bool quiet = false;
+	uint32_t mountFlags = DARLING_DMG_MOUNT_TRY_WRITE;
 
 	mountroot = "/Volumes";
 
@@ -199,7 +209,9 @@ static int doAttach(int argc, char** argv)
 				quiet = true;
 				break;
 			case 5:
-				// We don't implement opening Finder yet, so this is our default
+				mountFlags |= DARLING_DMG_MOUNT_NOBROWSE;
+				break;
+			case 13:
 				break;
 			case 6: {
 				size_t opt_len = strlen(optarg);
@@ -224,7 +236,10 @@ static int doAttach(int argc, char** argv)
 				plist = true;
 				break;
 			case 8:
-				// readonly is already enforced by default
+				mountFlags &= ~(DARLING_DMG_MOUNT_TRY_WRITE | DARLING_DMG_MOUNT_REPORT_READONLY);
+				break;
+			case 14:
+				mountFlags |= DARLING_DMG_MOUNT_TRY_WRITE | DARLING_DMG_MOUNT_REPORT_READONLY;
 				break;
 			case 9:
 				// IDME (download post-processing) is not supported anyways, so this option does nothing
@@ -287,8 +302,9 @@ static int doAttach(int argc, char** argv)
 	}
 
 	struct darling_dmg_attach_options options = { mountroot.c_str(), mount.empty() ? nullptr : mount.c_str() };
+	const struct darling_dmg_mount_options mountOptions = {mountFlags, UINT32_MAX, UINT32_MAX, nullptr};
 	char mountPoint[PATH_MAX];
-	err = darling_dmg_attach(image, &options, mountPoint, sizeof(mountPoint));
+	err = darling_dmg_attach_with_mount_options(image, &options, &mountOptions, mountPoint, sizeof(mountPoint));
 	if (err != 0)
 	{
 		if (!quiet)
@@ -301,6 +317,11 @@ static int doAttach(int argc, char** argv)
 		darling_dmg_close(image);
 		return 1;
 	}
+	if (!quiet && (mountFlags & DARLING_DMG_MOUNT_REPORT_READONLY))
+	{
+		if (const char* messages = darling_dmg_attach_messages(image))
+			std::cerr << messages << '\n';
+	}
 	std::string scheme = darling_dmg_partition_scheme(image);
 	std::string kind = darling_dmg_filesystem_kind(image);
 	darling_dmg_close(image);
@@ -309,6 +330,48 @@ static int doAttach(int argc, char** argv)
 	if (!quiet)
 		printMount(scheme, kind);
 	return 0;
+}
+
+static int createOrConvert(int argc, char** argv, bool convert)
+{
+	const char* verb = convert ? "convert" : "create";
+	bool quiet = false;
+	try
+	{
+		const auto command = parseImageCommand(convert, argc - 2, argv + 2);
+		quiet = command.quiet;
+		if (command.verbose && !quiet)
+			std::cerr << "hdiutil: " << verb << " " << command.destination << '\n';
+		runImageCommand(command);
+		if (command.attach)
+		{
+			std::vector<const char*> attach = {argv[0], "attach"};
+			if (command.plist)
+				attach.push_back("-plist");
+			else if (command.quiet)
+				attach.push_back("-quiet");
+			attach.push_back("--");
+			attach.push_back(command.destination.c_str());
+			const int count = attach.size();
+			attach.push_back(nullptr);
+			optind = 1;
+			return doAttach(count, const_cast<char**>(attach.data()));
+		}
+		std::cout << imageCommandResult(command);
+		return 0;
+	}
+	catch (const StorageError& failure)
+	{
+		if (!quiet)
+			std::cerr << "hdiutil: " << verb << " failed - " << strerror(failure.code().value()) << '\n' << failure.what() << '\n';
+		return 1;
+	}
+	catch (const std::exception& failure)
+	{
+		if (!quiet)
+			std::cerr << "hdiutil: " << verb << " failed - " << failure.what() << '\n';
+		return 1;
+	}
 }
 
 // The BSD names DiskArbitration gives the volume mounted at mountPoint and its whole disk; false if it does not
@@ -510,6 +573,37 @@ static int detachUnknownVolume(const char* argument, bool force, bool quiet)
 	return 0;
 }
 
+static int captureWritableMount(DADiskRef disk, const std::string& wholeName, int* fd)
+{
+	*fd = -1;
+	char mountPoint[PATH_MAX];
+	CFDictionaryRef description = DADiskCopyDescription(disk);
+	if (description)
+	{
+		CFURLRef url = static_cast<CFURLRef>(CFDictionaryGetValue(description, kDADiskDescriptionVolumePathKey));
+		const bool found = url && CFURLGetFileSystemRepresentation(url, true,
+			reinterpret_cast<UInt8*>(mountPoint), sizeof(mountPoint));
+		CFRelease(description);
+		if (found)
+			return darling_dmg_prepare_detach(mountPoint, fd);
+	}
+
+	struct statfs* volumes;
+	const int count = getmntinfo(&volumes, MNT_NOWAIT);
+	const std::string device = "/dev/" + wholeName;
+	for (int i = 0; i < count; ++i)
+	{
+		const std::string source = volumes[i].f_mntfromname;
+		if (source == device || source.compare(0, device.size() + 1, device + "s") == 0)
+		{
+			const int result = darling_dmg_prepare_detach(volumes[i].f_mntonname, fd);
+			if (result || *fd >= 0)
+				return result;
+		}
+	}
+	return 0;
+}
+
 // Detaches the disk image a mount point or /dev/ disk name belongs to, through DiskArbitration: its whole disk is
 // unmounted (forcibly with -force), then ejected. Messages and exit statuses follow hdiutil on macOS
 // (tests/dmg-attach.md): '"<disk>" ejected.' on success; 'detach failed - No such file or directory' and status 1
@@ -570,10 +664,22 @@ static int doDetach(int argc, char** argv)
 	std::string name = DADiskGetBSDName(whole);
 	DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 
-	int exitStatus = 0;
+	int pending = -1;
+	int exitStatus = captureWritableMount(disk, name, &pending);
 	RequestResult unmounted = {};
 	DADiskUnmount(whole, kDADiskUnmountOptionWhole | (force ? kDADiskUnmountOptionForce : 0), requestDone, &unmounted);
 	waitFor(unmounted);
+	if (unmounted.status == kDAReturnSuccess)
+	{
+		const int flushed = darling_dmg_finish_detach(pending, force);
+		if (flushed)
+			exitStatus = flushed;
+	}
+	else if (pending >= 0)
+		close(pending);
+	// The volume is gone also when its image was not written completely, so its disk is ejected as well.
+	if (exitStatus && !quiet)
+		std::cerr << "hdiutil: couldn't flush \"" << name << "\" - " << strerror(exitStatus) << '\n';
 	if (unmounted.status != kDAReturnSuccess)
 	{
 		exitStatus = requestFailed("unmount", name, unmounted, quiet);
@@ -585,7 +691,7 @@ static int doDetach(int argc, char** argv)
 		waitFor(ejected);
 		if (ejected.status != kDAReturnSuccess)
 			exitStatus = requestFailed("eject", name, ejected, quiet);
-		else if (!quiet)
+		else if (!quiet && !exitStatus)
 			std::cout << "\"" << name << "\" ejected." << std::endl;
 	}
 

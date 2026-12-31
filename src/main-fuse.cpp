@@ -380,6 +380,10 @@ int hfs_getxattr(const char* path, const char* name, char* value, size_t vlen)
 
 		if (strcmp(name, BSD_FLAGS_XATTR) == 0)
 			return -ENODATA;
+#ifdef DARLING
+		if (strcmp(name, LINUX_XATTR_GUEST_PREFIX DARLING_DMG_IMAGE_WRITABLE_XATTR) == 0)
+			return -ENODATA;
+#endif
 
 		if (!volumeAttribute(path, name, data))
 		{
@@ -878,6 +882,14 @@ int main(int argc, const char** argv)
 	catch (const StorageError& e)
 	{
 		std::cerr << "Error: " << e.what() << '\n';
+		return 1;
+	}
+#endif
+#ifdef REPORT_MOUNT_ERROR
+	catch (const StorageError& error)
+	{
+		std::cerr << "Error: " << error.what() << '\n';
+		REPORT_MOUNT_ERROR(error.code().value());
 		return 1;
 	}
 #endif

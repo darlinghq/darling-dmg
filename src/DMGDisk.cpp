@@ -1,4 +1,8 @@
 #include "DMGDisk.h"
+#include <limits>
+#include <cstdlib>
+#include <map>
+#include <zlib.h>
 #include <algorithm>
 #include <stdexcept>
 #include <unistd.h>
@@ -133,7 +137,7 @@ void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 //#endif
 }
 
-static std::string base64Encode(const std::vector<uint8_t>& data)
+std::string DMGDisk::base64Encode(const std::vector<uint8_t>& data)
 {
 	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	std::string result;
@@ -454,4 +458,179 @@ std::shared_ptr<Reader> DMGDisk::readerForKolyBlock(int index)
 	if (!table)
 		return nullptr;
 	return std::shared_ptr<Reader>(new DMGPartition(m_reader, table));
+}
+
+std::vector<int> DMGDisk::blockTableIDs()
+{
+	std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
+		xmlXPathNewContext(m_kolyXML.get()), xmlXPathFreeContext);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> matches(
+		xmlXPathEvalExpression(BAD_CAST "/plist/dict/key[text()='resource-fork']/following-sibling::dict[1]"
+			"/key[text()='blkx']/following-sibling::array[1]/dict/key[text()='ID']/following-sibling::*[1]", context.get()),
+		xmlXPathFreeObject);
+	if (!matches || !matches->nodesetval || matches->nodesetval->nodeNr > 4096)
+		throw io_error("Invalid UDIF block table list");
+	std::vector<int> ids;
+	for (int i = 0; i < matches->nodesetval->nodeNr; ++i)
+	{
+		auto* text = xmlNodeGetContent(matches->nodesetval->nodeTab[i]);
+		if (!text)
+			throw io_error("Missing UDIF block table ID");
+		const std::string value(reinterpret_cast<const char*>(text));
+		xmlFree(text);
+		char* end = nullptr;
+		errno = 0;
+		const long id = strtol(value.c_str(), &end, 10);
+		if (value.empty() || *end || errno || id < INT32_MIN || id > INT32_MAX)
+			throw io_error("Invalid UDIF block table ID");
+		ids.push_back(id);
+	}
+	std::sort(ids.begin(), ids.end());
+	if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
+		throw io_error("Duplicate UDIF block table ID");
+	return ids;
+}
+
+namespace
+{
+uint64_t checkedSectors(uint64_t sectors)
+{
+	if (sectors > uint64_t(INT64_MAX) / 512)
+		throw io_error("UDIF sector count exceeds the image limit");
+	return sectors * 512;
+}
+
+class WholeUDIF : public Reader
+{
+public:
+	WholeUDIF(uint64_t size, std::map<uint64_t, std::shared_ptr<Reader>> parts)
+		: m_size(size), m_parts(std::move(parts)) {}
+	uint64_t length() override { return m_size; }
+	int32_t read(void* output, int32_t count, uint64_t offset) override
+	{
+		auto* bytes = static_cast<uint8_t*>(output);
+		int32_t done = 0;
+		while (done < count && offset < m_size)
+		{
+			auto next = m_parts.upper_bound(offset);
+			uint64_t end = next == m_parts.end() ? m_size : next->first;
+			if (next != m_parts.begin())
+			{
+				auto part = std::prev(next);
+				const uint64_t relative = offset - part->first;
+				if (relative < part->second->length())
+				{
+					const int32_t length = std::min<uint64_t>(count - done, part->second->length() - relative);
+					if (part->second->read(bytes + done, length, relative) != length)
+						throw io_error("Short UDIF payload read");
+					done += length;
+					offset += length;
+					continue;
+				}
+			}
+			const int32_t length = std::min<uint64_t>(count - done, end - offset);
+			memset(bytes + done, 0, length);
+			offset += length;
+			done += length;
+		}
+		return done;
+	}
+private:
+	uint64_t m_size;
+	std::map<uint64_t, std::shared_ptr<Reader>> m_parts;
+};
+
+bool validRuns(const BLKXTable& table, uint64_t backing)
+{
+	const uint64_t sectors = be(table.sectorCount), start = be(table.dataStart);
+	uint64_t next = 0;
+	for (uint32_t i = 0; i < be(table.blocksRunCount); ++i)
+	{
+		const auto& run = table.runs[i];
+		const auto type = RunType(be(run.type));
+		if (type == RunType::Terminator || type == RunType::Comment)
+			continue;
+		const auto count = be(run.sectorCount);
+		const auto offset = be(run.compOffset);
+		const auto length = be(run.compLength);
+		if (!count || be(run.sectorStart) != next || count > sectors - next)
+			return false;
+		if (type != RunType::ZeroFill && type != RunType::Unknown)
+		{
+			if (start > backing || offset > backing - start || length > backing - start - offset)
+				return false;
+			if (type == RunType::Raw ? length != checkedSectors(count) :
+				(!length || length > 64 * 1024 * 1024 || checkedSectors(count) > 64 * 1024 * 1024))
+				return false;
+		}
+		next += count;
+	}
+	return next == sectors;
+}
+}
+
+std::shared_ptr<Reader> DMGDisk::readerForWholeImage()
+{
+	const uint64_t offset = be(m_udif.fUDIFDataForkOffset);
+	const uint64_t dataSize = be(m_udif.fUDIFDataForkLength);
+	const uint64_t physical = m_reader->length() - sizeof(m_udif);
+	const uint64_t limit = be(m_udif.fUDIFXMLOffset) ? be(m_udif.fUDIFXMLOffset) : physical;
+	if (limit > physical || offset > limit || dataSize > limit - offset)
+		throw io_error("Invalid UDIF data fork");
+	auto data = std::make_shared<SubReader>(m_reader, offset, dataSize ? dataSize : limit - offset);
+	if (be(m_udif.fUDIFDataForkChecksum.type) == 2 && be(m_udif.fUDIFDataForkChecksum.size) == 32)
+	{
+		// Checksum type 2 is CRC-32. Verify the stored data before converting it.
+		std::vector<uint8_t> bytes(1024 * 1024);
+		uint32_t crc = crc32(0, nullptr, 0);
+		for (uint64_t at = 0; at < dataSize;)
+		{
+			const int32_t count = std::min<uint64_t>(bytes.size(), dataSize - at);
+			if (data->read(bytes.data(), count, at) != count)
+				throw io_error("Short read of checksummed UDIF data");
+			crc = crc32(crc, bytes.data(), count);
+			at += count;
+		}
+		if (crc != be(m_udif.fUDIFDataForkChecksum.data[0]))
+			throw io_error("UDIF data fork checksum differs");
+	}
+	uint64_t size = checkedSectors(be(m_udif.fUDIFSectorCount)), end = 0;
+	std::shared_ptr<Reader> whole;
+	std::map<uint64_t, std::shared_ptr<Reader>> parts;
+	for (int id : blockTableIDs())
+	{
+		std::unique_ptr<BLKXTable, void(*)(BLKXTable*)> table(loadBLKXTableForPartition(id),
+			[](BLKXTable* block) { operator delete(block); });
+		if (!table)
+			throw io_error("Invalid UDIF block table");
+		const auto start = checkedSectors(be(table->firstSectorNumber));
+		const auto length = checkedSectors(be(table->sectorCount));
+		if (!length)
+			continue;
+		if (length > uint64_t(INT64_MAX) - start || (size && (start > size || length > size - start)) ||
+			!validRuns(*table, data->length()))
+			throw io_error("Invalid UDIF run geometry");
+		auto part = std::make_shared<DMGPartition>(data, table.release());
+		if (size && !start && length == size)
+		{
+			if (whole)
+				throw io_error("Duplicate whole-disk UDIF table");
+			whole = part;
+		}
+		else if (!parts.emplace(start, part).second)
+			throw io_error("Duplicate UDIF region");
+		end = std::max(end, start + length);
+	}
+	if (whole)
+		return whole;
+	uint64_t previous = 0;
+	for (const auto& entry : parts)
+	{
+		if (entry.first < previous)
+			throw io_error("Overlapping UDIF regions");
+		previous = entry.first + entry.second->length();
+	}
+	if (parts.empty())
+		throw io_error("UDIF has no data regions");
+	return std::make_shared<WholeUDIF>(size ? size : end, std::move(parts));
 }

@@ -55,6 +55,8 @@ enum {
 	DARLING_DMG_MOUNT_NOSUID = 1u << 1,
 	DARLING_DMG_MOUNT_NOATIME = 1u << 2,
 	DARLING_DMG_MOUNT_NOBROWSE = 1u << 3,
+	DARLING_DMG_MOUNT_TRY_WRITE = 1u << 4,
+	DARLING_DMG_MOUNT_REPORT_READONLY = 1u << 5,
 };
 
 struct darling_dmg_mount_options {
@@ -66,6 +68,7 @@ struct darling_dmg_mount_options {
 
 /* Private metadata on the root of a mount with a BSD device path. */
 #define DARLING_DMG_IMAGE_PATH_XATTR "org.darlinghq.disk-image-path"
+#define DARLING_DMG_IMAGE_WRITABLE_XATTR "org.darlinghq.disk-image-writable"
 
 struct darling_dmg_attach_options {
 	const char* mount_root;  /* directory the mount point is made in; NULL means "/Volumes" */
@@ -92,6 +95,13 @@ const char* darling_dmg_attach_messages(darling_dmg_image* image);
 /* Unmounts the volume mounted at mount_point (MNT_FORCE when force is non-zero) and removes the mount point
  * directory. ENOENT if nothing is mounted there; otherwise the error unmount(2) failed with. */
 int darling_dmg_detach(const char* mount_point, int force);
+
+/* Capture a writable image before unmount, then wait for its writer to finish after unmount.
+ * prepare sets fd to -1 for a read-only mount, and when the image cannot be found any more. finish consumes the
+ * descriptor. After a forced unmount, files which are still open can keep the writer running: finish then waits
+ * a few seconds only. */
+int darling_dmg_prepare_detach(const char* mount_point, int* fd);
+int darling_dmg_finish_detach(int fd, int force);
 
 /* Licence agreement ("SLA") an image asks to be accepted before it is attached, in one language. */
 struct darling_dmg_license {

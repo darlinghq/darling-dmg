@@ -14,9 +14,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <elfcalls.h>
+#include "FuseWriteMount.h"
+#include "WritableStore.h"
 
 #define main main_fuse
 #define BEFORE_MOUNT_EXTRA g_start = mountReady
+#define REPORT_MOUNT_ERROR reportMount
+static void reportMount(int err);
 static void* mountReady(struct fuse_conn_info* conn);
 #include "main-fuse.cpp"
 #undef main
@@ -132,6 +136,34 @@ int main(int argc, char** argv)
 		options += ",nosuid";
 	if (flags & DARLING_DMG_MOUNT_NOATIME)
 		options += ",noatime";
+	if (flags & DARLING_DMG_MOUNT_TRY_WRITE)
+	{
+		WritableMountOptions writable;
+		writable.writable = true;
+		writable.arguments = {"darling-dmg-mount", hostMountPoint, "-f", "-o", options};
+		try
+		{
+			return mountWritableImage(argv[1], writable, g_imageFd, g_noBrowse, [] { reportMount(0); });
+		}
+		catch (const StorageError& failure)
+		{
+			const int code = failure.code().value();
+			if (code != EROFS && code != EACCES && code != EPERM)
+			{
+				std::cerr << failure.what() << '\n';
+				reportMount(code);
+				return 1;
+			}
+			if (flags & DARLING_DMG_MOUNT_REPORT_READONLY)
+				std::cerr << "Mounting read-only: " << failure.what() << '\n';
+		}
+		catch (const std::exception& failure)
+		{
+			std::cerr << failure.what() << '\n';
+			reportMount(EIO);
+			return 1;
+		}
+	}
 	if (uid != UINT32_MAX)
 		options += ",uid=" + std::to_string(uid);
 	if (gid != UINT32_MAX)

@@ -22,6 +22,8 @@ public:
 	static size_t cachedBlocks(uint64_t memory);
 
 	static bool isDMG(std::shared_ptr<Reader> reader);
+	static std::string base64Encode(const std::vector<uint8_t>& data);
+	std::shared_ptr<Reader> readerForWholeImage();
 	// The data of block table -1 if it starts the disk, else null. It is not listed among the partitions, but an
 	// image without a partition map, such as one converted from an ISO 9660 image, keeps its volume there.
 	std::shared_ptr<Reader> readerForDiskStart();
@@ -31,6 +33,7 @@ public:
 	bool resource(const std::string& type, int id, std::vector<uint8_t>& data);
 private:
 	void loadKoly(const UDIFResourceFile& koly);
+	std::vector<int> blockTableIDs();
 	// Older images have no XML property list: the block tables are resources of a resource fork in the image
 	void loadResourceFork(const UDIFResourceFile& koly);
 	bool loadPartitionElements(xmlXPathContextPtr xpathContext, xmlNodeSetPtr nodes);

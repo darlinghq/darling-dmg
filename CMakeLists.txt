@@ -59,6 +59,8 @@ set(dmg_sources
 	src/DiskImage.cpp
 	src/WritableStore.cpp
 	src/WritePartitionMap.cpp
+	src/UDIFWriter.cpp
+	src/ImageCommands.cpp
 	src/HFSWriteTree.cpp
 	src/HFSWriteVolume.cpp
 	src/DARTImage.cpp
@@ -265,6 +267,19 @@ if (WITH_DMG_TESTS)
 	add_test(NAME FuseBSDFlagsTest COMMAND FuseBSDFlagsTest)
 
 	if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		add_executable(ImageCommandsTest test/test-image-commands.cpp test/HFSWriteCheck.cpp)
+		target_include_directories(ImageCommandsTest PRIVATE src)
+		target_link_libraries(ImageCommandsTest dmg Threads::Threads -lz)
+		foreach(suite options images failures other)
+			add_test(NAME ImageCommands-${suite} COMMAND ImageCommandsTest "${suite}" "${dmg_fsck}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+			set_tests_properties(ImageCommands-${suite} PROPERTIES TIMEOUT 60)
+		endforeach ()
+		if (DMG_LONG_WRITE_TESTS)
+			add_test(NAME ImageCommands-matrix COMMAND ImageCommandsTest matrix "${dmg_fsck}"
+				"${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+			set_tests_properties(ImageCommands-matrix PROPERTIES TIMEOUT 180)
+		endif ()
 		add_executable(FuseWriteImage test/make-fuse-write-image.cpp)
 		target_include_directories(FuseWriteImage PRIVATE src)
 		target_link_libraries(FuseWriteImage dmg)
@@ -455,6 +470,8 @@ else (NOT DARLING)
 	# Runs the FUSE file system of an attached image (started by libdarling-dmg).
 	add_darling_executable(darling-dmg-mount
 		src/main-mount.cpp
+		src/FuseWriteMount.cpp
+		src/FuseWriteSession.cpp
 	)
 	target_link_libraries(darling-dmg-mount darling-dmg fuse cxx)
 	install(TARGETS darling-dmg-mount DESTINATION libexec/darling/usr/libexec)
