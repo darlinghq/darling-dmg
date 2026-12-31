@@ -192,8 +192,6 @@ void Storage::readExtendedEntry(Entry& entry) const
 			if (block[record] == 0x12 && (type == 1 || type == 2))
 				std::copy_n(block.begin() + record + 2, 16, entry.finderInfo.begin() + (type - 1) * 16);
 		}
-		entry.hasStoredFinderInfo = std::any_of(entry.finderInfo.begin(), entry.finderInfo.end(),
-			[](uint8_t byte) { return byte != 0; });
 	}
 	catch (const io_error& error)
 	{

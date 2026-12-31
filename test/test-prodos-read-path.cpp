@@ -395,8 +395,9 @@ void verifyVolume(const std::shared_ptr<ReadOnlyVolume>& volume)
 		storedFinder[16] == 'S' && storedFinder[31] == 'O',
 		"stored extended Finder information");
 	const Bytes secondHalf = volume->getXattr("/Large.Rsrc", FinderInfo);
-	check(secondHalf.size() == 32 && std::count(secondHalf.begin(), secondHalf.begin() + 16, 0) == 16 &&
-		secondHalf[16] == 'S' && secondHalf[31] == 'Y', "a lone second Finder record");
+	check(secondHalf.size() == 32 && std::equal(secondHalf.begin(), secondHalf.begin() + 8,
+		reinterpret_cast<const uint8_t*>("p\x06\x12\x34pdos")) &&
+		std::count(secondHalf.begin() + 8, secondHalf.begin() + 16, 0) == 8 && secondHalf[16] == 'S' && secondHalf[31] == 'Y', "a lone second Finder record");
 	// parent_pointer is the block that holds the entry, here the second one of the volume directory
 	check(readAll(volume->openFile("/Later/Inside")) == Bytes({'i', 'n'}) &&
 		volume->listDirectory("/Later").count("Inside"), "subdirectory with its entry in a later directory block");
@@ -439,6 +440,41 @@ void verifyContainers(const Bytes& raw)
 	openDiskImage(partitioned.path(), image);
 	check(partitionScheme(image) == "Apple_partition_scheme", "Apple_PRODOS partition detection");
 	verifyVolume(image.openVolume());
+}
+
+std::string finderText(const Bytes& image, const std::string& path)
+{
+	const Bytes finder = openProDOSVolume(std::make_shared<MemoryReader>(image))->getXattr(path, FinderInfo);
+	check(finder.size() == 32, "Finder information size");
+	return std::string(finder.begin(), finder.end());
+}
+
+// GS/OS Reference, tables 15-1 and 15-2: whatever the directory says must be readable from the Finder information.
+void verifyTypes(const Bytes& source)
+{
+	const struct { uint8_t type; uint16_t auxiliary; const char* finder; } cases[] = {
+		{0x04, 0x0000, "TEXTpdos"}, {0x04, 0x0050, "p\x04\x00\x50pdos"},
+		{0xff, 0x0000, "PSYSpdos"}, {0xff, 0x2000, "p\xff\x20\x00pdos"},
+		{0xb3, 0x0000, "p\xb3\x00\x00pdos"}, {0xb3, 0xdb03, "p\xb3\xdb\x03pdos"},
+		{0xb0, 0x0003, "p\xb0\x00\x03pdos"}, {0x00, 0x0000, "p\x00\x00\x00pdos"},
+	};
+	for (const auto& one : cases)
+	{
+		Bytes image = source;
+		image[entryOffset(2, 1) + 16] = one.type;
+		put16(image, entryOffset(2, 1) + 31, one.auxiliary);
+		check(finderText(image, "/Seed.File") == std::string(one.finder, 8) + std::string(24, '\0'), "exact ProDOS type");
+	}
+
+	Bytes image = source;
+	image[entryOffset(2, 6) + 16] = 0xb3;
+	put16(image, entryOffset(2, 6) + 31, 0xdb03);
+	finderRecord(image, 280, 0, 1, "PS16pdosFLAGPLAC");
+	check(finderText(image, "/Small.Rsrc") == std::string("p\xb3\xdb\x03pdosFLAGPLACSECOND-HALF-INFO"),
+		"a stored record with the creator pdos gets the exact type and keeps the rest");
+	finderRecord(image, 280, 0, 1, "PS16ABCDFLAGPLAC");
+	check(finderText(image, "/Small.Rsrc") == "PS16ABCDFLAGPLACSECOND-HALF-INFO",
+		"a stored record with another creator is not changed");
 }
 
 void verifyDamage(const Bytes& source)
@@ -539,6 +575,7 @@ int main()
 	{
 		const Bytes volume = makeVolume();
 		verifyContainers(volume);
+		verifyTypes(volume);
 		verifyDamage(volume);
 	}
 	catch (const std::exception& error)

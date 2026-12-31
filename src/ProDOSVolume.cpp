@@ -93,11 +93,14 @@ struct stat entryStat(const Entry& entry, bool resource)
 
 std::array<uint8_t, 32> mappedFinderInfo(const Entry& entry)
 {
-	std::array<uint8_t, 32> output{};
-	// Apple II File Type Notes: creator 'pdos'; TXT and SYS have named types, all others use p+type+aux.
-	if (entry.fileType == 0x04)
+	// Without a stored record it is all zero.
+	std::array<uint8_t, 32> output = entry.finderInfo;
+	// GS/OS Reference, tables 15-1 and 15-2: creator 'pdos'; TXT and SYS have named types, all others use p+type+aux.
+	// The named types say nothing of the auxiliary type and are read back as 0. The tables leave it out for SYS, S16 and
+	// SRC; the general form keeps it, and table 15-2 reads that form for every type.
+	if (entry.fileType == 0x04 && !entry.auxiliaryType)
 		std::copy_n(reinterpret_cast<const uint8_t*>("TEXT"), 4, output.begin());
-	else if (entry.fileType == 0xff)
+	else if (entry.fileType == 0xff && !entry.auxiliaryType)
 		std::copy_n(reinterpret_cast<const uint8_t*>("PSYS"), 4, output.begin());
 	else
 	{
@@ -108,6 +111,17 @@ std::array<uint8_t, 32> mappedFinderInfo(const Entry& entry)
 	}
 	std::copy_n(reinterpret_cast<const uint8_t*>("pdos"), 4, output.begin() + 4);
 	return output;
+}
+
+std::array<uint8_t, 32> finderInfo(const Entry& entry)
+{
+	// A stored type with the creator 'pdos' was made from the ProDOS type, which the directory has exactly. A file can
+	// also have only the second record, without a type.
+	static const uint8_t none[8] = {};
+	const uint8_t* const type = entry.finderInfo.data();
+	if (std::memcmp(type, none, sizeof(none)) == 0 || std::memcmp(type + 4, "pdos", 4) == 0)
+		return mappedFinderInfo(entry);
+	return entry.finderInfo;
 }
 
 struct Resolved
@@ -174,7 +188,7 @@ public:
 			throw attribute_not_found_error();
 		if (name == FinderInfoAttribute)
 		{
-			const auto finder = found.entry.hasStoredFinderInfo ? found.entry.finderInfo : mappedFinderInfo(found.entry);
+			const auto finder = finderInfo(found.entry);
 			return {finder.begin(), finder.end()};
 		}
 		if (name != ResourceForkAttribute)
