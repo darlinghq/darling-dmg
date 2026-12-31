@@ -30,7 +30,7 @@ Pascal-area entries as contiguous plain files.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
-FUSE mounts are read-only. The library can write to HFS+ and HFSX images, see below.
+FUSE mounts are read-only by default. The standalone Linux program can also mount eligible HFS+ and HFSX images writable.
 DOS 3.3 file systems, Pascal file systems, and 2IMG nibble data are unsupported.
 MOOF Twiggy and 720 KB disks are unsupported. Reads of missing or damaged sectors return I/O errors.
 Files on copy-protected disks are readable where their sectors decode, provided the volume metadata can be read.
@@ -81,6 +81,56 @@ sudo apk add fuse-dev bzip2-dev icu-dev libxml2-dev openssl-dev xz-dev zlib-dev 
 ```
 darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 ```
+
+### Writable mounts on Linux
+
+```sh
+darling-dmg image.sparseimage mountpoint -o rw
+```
+
+Writable mounts support raw files, sparse images, and sparse bundles containing
+an unjournaled, clean HFS+ or HFSX volume which this program wrote last. A
+volume that another system wrote to, macOS included, is mounted read-only.
+Volumes containing decmpfs-compressed files require a read-only mount. The backing image must be writable by the mounting user. The mount helper first
+checks the volume through a read-only descriptor. If it refuses writing, it
+prints the reason and requests a read-only kernel mount. A conflicting image
+lock causes the mount to fail with `EBUSY`. Omit `-o rw` for the
+existing read-only mount. A writable mount excludes other darling-dmg mounts of
+the same image with an advisory file lock. Sparse bundles use their token file.
+Read-only mounts can share an image.
+
+Writable mounts use the on-disk file IDs as inode numbers. An open file survives
+unlink or replacement by rename until its last handle is released. Linux checks
+permissions using the volume's ownership and mode via `default_permissions`.
+The formatter can set the root folder's UID and GID. The test image maker
+assigns those to the invoking user. Existing volumes keep their recorded
+permissions.
+
+The kernel revalidates writable names and attributes on lookup. This keeps
+case variants, size, and timestamps current. Linux can treat a rename between
+two spellings of the same inode as a no-op before it reaches FUSE. Use an
+intermediate name to change the spelling in that case. Directory handles
+use a snapshot for enumeration. Names are returned in NFC where it preserves the TN1150
+catalog key. Exceptional names keep their round-trippable spelling. A colon in
+a mounted name represents a slash on disk. Linux extended attributes use the
+`user.` namespace, including `user.com.apple.FinderInfo` and
+`user.com.apple.ResourceFork`. The latter exposes forks up to 64 KiB.
+
+Writable mounts use big writes and the kernel page cache for shared mappings.
+Writeback caching is disabled. A write does not normally synchronize the
+volume. The first change persists the in-use flag, and allocation pressure may
+publish pending changes to reclaim blocks. File and directory `fsync` synchronize
+pending changes. Closing a file reports a prior I/O failure through FUSE's
+`flush` operation. The single request loop also synchronizes pending changes on
+a timer five seconds after the first unpublished change. It serializes
+requests, timer flushes and shutdown through the session mutex. Slow backing
+I/O can delay a flush's completion.
+
+Unmounting or sending SIGTERM, SIGINT, or SIGHUP closes the volume and publishes
+its clean header if all writes succeed. After an image I/O failure, reads can
+continue where the image is readable and further writes fail. A failure during
+close or an abrupt stop can leave the volume in use. See the interruption
+limits below.
 
 ### Accessing resource forks
 
@@ -160,3 +210,12 @@ if it is available on PATH or supplied via `-DDMG_FSCK_HFSPLUS=/path/to/fsck.hfs
 `-DDMG_LONG_WRITE_TESTS=ON` adds the large-volume fill, Unicode ordering,
 reproducer matrix, fragmented metadata, and performance tests, and increases
 the number of fixed seeds and operations.
+
+
+On a Linux host with FUSE access, the optional mount test uses ordinary file
+tools, Python 3, and a raw image made by the test image maker. It skips if FUSE
+is unavailable.
+
+```sh
+test/test-fuse-write.sh build/darling-dmg build/FuseWriteImage
+```
