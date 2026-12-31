@@ -41,7 +41,6 @@ struct Entry
 	ForkInfo dataFork;
 	ForkInfo resourceFork;
 	std::array<uint8_t, 32> finderInfo{};
-	bool hasStoredFinderInfo = false;
 	std::string forkError;
 
 	bool isDirectory() const { return storageType == 0x0d; }
