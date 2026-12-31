@@ -676,6 +676,21 @@ void largeAttributes()
 	throw std::runtime_error("read an attribute without all of its extents");
 }
 
+void ownerModes()
+{
+	// As on other file systems, a new owner takes the set-ID bits of a file, but not a folder's.
+	Fixture image(16 * MiB);
+	auto& v = *image.volume;
+	v.create("/file", 06755);
+	v.mkdir("/folder", 02755);
+	v.chown("/file", 501, 20);
+	v.chown("/folder", 501, 20);
+	require((v.stat("/file").status.st_mode & 07777) == 0755, "a new owner got a set-ID file");
+	require((v.stat("/folder").status.st_mode & 07777) == 02755, "a folder lost its set-group-ID bit");
+	image.closeWriter();
+	image.checkDisk();
+}
+
 void mapNodes()
 {
 	using namespace HFSWrite;
@@ -1582,6 +1597,7 @@ int main(int argc, char** argv)
 		{
 			mapNodes();
 			largeAttributes();
+			ownerModes();
 			operations();
 			refusal();
 		}

@@ -2281,7 +2281,7 @@ HFSWriteVolume::Entry HFSWriteVolume::setattr(const Reference& path, const Attri
 			p.ownerID = be(uint32_t(attributes.uid));
 		if (attributes.fields & Attributes::Group)
 			p.groupID = be(uint32_t(attributes.gid));
-		if (attributes.fields & (Attributes::Owner | Attributes::Group | Attributes::Size))
+		if (!isFolder(item.entry) && (attributes.fields & (Attributes::Owner | Attributes::Group | Attributes::Size)))
 			p.fileMode = be(uint16_t(be(p.fileMode) & ~(S_ISUID | S_ISGID)));
 		if (attributes.fields & Attributes::Access)
 			item.entry.file.accessDate = diskTime(attributes.times.access);
