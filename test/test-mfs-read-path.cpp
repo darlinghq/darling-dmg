@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lubos Dolezel
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "MFSVolume.h"
 #include "MacBinary.h"
@@ -179,7 +180,7 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int descriptor = mkstemp(m_path);
+		const int descriptor = mkstemp(&m_path[0]);
 		check(descriptor >= 0, "cannot create temporary MFS image");
 		size_t done = 0;
 		while (done < data.size())
@@ -194,16 +195,16 @@ public:
 		const int closeResult = close(descriptor);
 		if (done != data.size() || closeResult != 0)
 		{
-			unlink(m_path);
+			unlink(m_path.c_str());
 			throw std::runtime_error("cannot write temporary MFS image");
 		}
 	}
 
-	~TempImage() { unlink(m_path); }
-	const char* path() const { return m_path; }
+	~TempImage() { unlink(m_path.c_str()); }
+	const char* path() const { return m_path.c_str(); }
 
 private:
-	char m_path[32] = "/tmp/darling-mfs-test-XXXXXX";
+	std::string m_path = testTempPath("darling-mfs-test-XXXXXX");
 };
 
 Bytes readAll(const std::shared_ptr<Reader>& reader)

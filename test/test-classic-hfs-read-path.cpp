@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "HFSFork.h"
 #include "HFSVolume.h"
@@ -75,7 +76,7 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int fd = mkstemp(m_path);
+		const int fd = mkstemp(&m_path[0]);
 		check(fd >= 0, "cannot create temporary image");
 		size_t written = 0;
 		while (written < data.size())
@@ -90,18 +91,18 @@ public:
 		const int closeResult = close(fd);
 		if (written != data.size() || closeResult != 0)
 		{
-			unlink(m_path);
+			unlink(m_path.c_str());
 			throw std::runtime_error("cannot write temporary image");
 		}
 	}
 
-	~TempImage() { unlink(m_path); }
+	~TempImage() { unlink(m_path.c_str()); }
 	TempImage(const TempImage&) = delete;
 	TempImage& operator=(const TempImage&) = delete;
-	const char* path() const { return m_path; }
+	const char* path() const { return m_path.c_str(); }
 
 private:
-	char m_path[32] = "/tmp/darling-hfs-test-XXXXXX";
+	std::string m_path = testTempPath("darling-hfs-test-XXXXXX");
 };
 
 Bytes makeAPM(const Bytes& volume, const Bytes& second = {})
@@ -442,6 +443,7 @@ void verifyCatalog(ReadOnlyVolume& volume)
 		&& listing.count("With:Slash") && listing.count("Cafe" + ForkSuffix) == 0,
 		"catalog filename presentation");
 	const auto item = volume.stat("/NESTED/CAFÉ");
+	check(item.st_nlink == 1 && volume.stat("/nested").st_nlink == 2, "classic HFS link counts");
 	check(S_ISREG(item.st_mode) && item.st_size == 13 && item.st_blocks == 1 &&
 		(item.st_mode & 0777) == 0444 && item.st_mtime == -86400, "file metadata");
 	check(volume.stat("/Nested/Zero").st_mtime == 0, "unset date");
@@ -586,6 +588,7 @@ void verifyHFSPlus(const Bytes& data, bool caseSensitive)
 	check(image.volumeName() == "PlusFixture" && volume->blockSize() == PlusBlockSize,
 		"HFS+ or HFSX volume must be selected by its header");
 	check(volume->listDirectory("/").count("Inner.txt") == 1, "HFS+ catalog listing");
+	check(volume->stat("/Inner.txt").st_nlink == 1, "HFS+ ordinary file link count");
 	check(read(volume->openFile("/Inner.txt"), 64, 0) == bytes(PlusContent), "HFS+ data fork");
 	if (caseSensitive)
 		expectError<file_not_found_error>([&] { volume->openFile("/inner.txt"); }, "HFSX is case-sensitive");

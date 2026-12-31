@@ -5,6 +5,7 @@
 #include "be.h"
 
 std::string UnicharToString(uint16_t length, const unichar* string);
+uint16_t foldHFSPlus(uint16_t codeUnit);
 bool EqualNoCase(const HFSString& str1, const std::string& str2);
 bool EqualCase(const HFSString& str1, const std::string& str2);
 // Returns the length of the string in unichars. Above maxLength, what is in out is not complete.

@@ -5,6 +5,7 @@
  * as in images written by older tools, and of one that has both ("CFName" wins).
  * Each blkx name is a "Name (Type : N)" string.
  */
+#include "TempPath.h"
 #include "DMGDisk.h"
 #include "GPTDisk.h"
 #include "gpt-image.h"
@@ -114,8 +115,8 @@ static std::shared_ptr<Reader> makeImage(const std::string& nameKeys)
 // Opens an image through openDiskImage(); returns the error message, or "" if it opened
 static std::string openBytes(const std::vector<uint8_t>& file)
 {
-	char path[] = "/tmp/dmg-names-test-XXXXXX";
-	int fd = mkstemp(path);
+	std::string path = testTempPath("dmg-names-test-XXXXXX");
+	int fd = mkstemp(&path[0]);
 	if (fd < 0 || write(fd, file.data(), file.size()) != (ssize_t) file.size())
 		return "cannot write test file";
 	close(fd);
@@ -124,13 +125,13 @@ static std::string openBytes(const std::vector<uint8_t>& file)
 	try
 	{
 		DiskImage image;
-		openDiskImage(path, image);
+		openDiskImage(path.c_str(), image);
 	}
 	catch (const std::exception& e)
 	{
 		result = e.what();
 	}
-	unlink(path);
+	unlink(path.c_str());
 	return result;
 }
 

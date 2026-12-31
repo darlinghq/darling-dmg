@@ -42,6 +42,12 @@ int32_t FileReader::read(void* buf, int32_t count, uint64_t offset)
 	return ::pread(m_fd, buf, count, offset);
 }
 
+bool FileReader::isDirectory() const
+{
+	struct stat info;
+	return fstat(m_fd, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
 int FileReader::duplicateDescriptor(int minimum) const
 {
 	return fcntl(m_fd, F_DUPFD_CLOEXEC, minimum);

@@ -3,6 +3,7 @@
 
 // 2IMG fixtures follow Apple II File Type Note $E0/$0130.
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "MacBinary.h"
 #include "MemoryReader.h"
@@ -89,7 +90,7 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int descriptor = mkstemp(m_path);
+		const int descriptor = mkstemp(&m_path[0]);
 		check(descriptor >= 0, "cannot create temporary 2IMG file");
 		size_t done = 0;
 		while (done < data.size())
@@ -104,10 +105,10 @@ public:
 		close(descriptor);
 		check(done == data.size(), "cannot write temporary 2IMG file");
 	}
-	~TempImage() { unlink(m_path); }
-	const char* path() const { return m_path; }
+	~TempImage() { unlink(m_path.c_str()); }
+	const char* path() const { return m_path.c_str(); }
 private:
-	char m_path[32] = "/tmp/darling-2img-XXXXXX";
+	std::string m_path = testTempPath("darling-2img-XXXXXX");
 };
 
 Bytes macBinary(const Bytes& data)

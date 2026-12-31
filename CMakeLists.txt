@@ -57,6 +57,10 @@ set(dmg_sources
 	src/FloppyAttributes.cpp
 	src/ISO9660Volume.cpp
 	src/DiskImage.cpp
+	src/WritableStore.cpp
+	src/WritePartitionMap.cpp
+	src/HFSWriteTree.cpp
+	src/HFSWriteVolume.cpp
 	src/DARTImage.cpp
 	src/LicenseAgreement.cpp
 	src/MountPointName.cpp
@@ -71,11 +75,11 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH}
 	"${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/")
 
 add_definitions(-D_FILE_OFFSET_BITS=64)
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ggdb -O0")
 
 include(FindLibXml2)
 
 find_package(LibXml2 REQUIRED)
+find_package(Threads REQUIRED)
 include_directories(${LIBXML2_INCLUDE_DIR})
 
 if (WITH_TESTS)
@@ -100,6 +104,39 @@ endif (WITH_TESTS)
 # Tests that need no Boost: cmake -DWITH_DMG_TESTS=ON, then ctest
 if (WITH_DMG_TESTS)
 	enable_testing()
+	find_program(DMG_FSCK_HFSPLUS NAMES fsck.hfsplus DOC "Optional HFS+ checker for writer tests")
+	option(DMG_LONG_WRITE_TESTS "Run extended HFS+ writer tests and benchmarks" OFF)
+	set(dmg_fsck "")
+	if (DMG_FSCK_HFSPLUS)
+		set(dmg_fsck "${DMG_FSCK_HFSPLUS}")
+	endif ()
+	add_executable(HFSWriteCheck test/HFSWriteCheck.cpp)
+	target_compile_definitions(HFSWriteCheck PRIVATE HFS_WRITE_CHECK_MAIN)
+	target_include_directories(HFSWriteCheck PRIVATE src)
+	target_link_libraries(HFSWriteCheck dmg -licuuc)
+	add_executable(HFSWriteTest test/test-hfs-write.cpp test/HFSWriteCheck.cpp)
+	target_include_directories(HFSWriteTest PRIVATE src)
+	target_link_libraries(HFSWriteTest dmg Threads::Threads -licuuc -lz)
+	set(dmg_write_suites containers sparse-indexes operations random scale fill interruption reproducer)
+	if (DMG_LONG_WRITE_TESTS)
+		list(APPEND dmg_write_suites fill-long large-geometry performance throughput throughput-sync
+			letters fragmented-attributes reproducer-matrix)
+	endif ()
+	foreach(suite IN LISTS dmg_write_suites)
+		set(long_arg "")
+		if (DMG_LONG_WRITE_TESTS AND suite STREQUAL "random")
+			set(long_arg long)
+		endif ()
+		add_test(NAME HFSWrite-${suite} COMMAND HFSWriteTest "${suite}" "${dmg_fsck}" ${long_arg})
+		set_tests_properties(HFSWrite-${suite} PROPERTIES TIMEOUT 60)
+	endforeach ()
+	if (DMG_LONG_WRITE_TESTS)
+		set_tests_properties(HFSWrite-fill-long HFSWrite-random HFSWrite-throughput HFSWrite-throughput-sync
+			PROPERTIES TIMEOUT 900)
+		set_tests_properties(HFSWrite-reproducer-matrix HFSWrite-letters HFSWrite-fragmented-attributes
+			PROPERTIES TIMEOUT 180)
+	endif ()
+
 	add_executable(DMGPartitionNamesTest test/test-dmg-partition-names.cpp)
 	target_include_directories(DMGPartitionNamesTest PRIVATE src)
 	target_link_libraries(DMGPartitionNamesTest dmg)
@@ -289,7 +326,6 @@ endif (WITH_DMG_TESTS)
 
 add_library(dmg SHARED ${dmg_sources})
 target_compile_features(dmg PRIVATE cxx_std_11)
-find_package(Threads REQUIRED)
 target_link_libraries(dmg Threads::Threads -licuuc -lcrypto -lz -lbz2 -llzma ${LIBXML2_LIBRARY})
 if (APFS_FUSE_SOURCE_DIR)
 	# apfs-fuse declares CMake 3.0, whose policy version CMake 4 rejects.
