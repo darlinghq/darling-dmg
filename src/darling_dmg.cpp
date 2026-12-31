@@ -23,6 +23,7 @@
 #include "DiskImage.h"
 #include "DMGDisk.h"
 #include "LicenseAgreement.h"
+#include "HFSWriteVolume.h"
 #include "MountPointName.h"
 #include "exceptions.h"
 
@@ -81,7 +82,9 @@ static int readImage(int fd, const char* path, darling_dmg_image** out)
 	struct stat st;
 	if (fstat(fd, &st) != 0)
 		return errno;
-	if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))
+	// A sparse bundle is a folder with a property list and a token file.
+	const bool bundle = S_ISDIR(st.st_mode) && faccessat(fd, "Info.plist", F_OK, 0) == 0 && faccessat(fd, "token", F_OK, 0) == 0;
+	if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode) && !bundle)
 		return EFTYPE;
 
 	auto image = std::make_unique<darling_dmg_image>();
@@ -380,8 +383,7 @@ static int runMountHelper(const darling_dmg_image& image, const std::string& mou
 		return EIO;
 	}
 	int result = atoi(statusLine.c_str());
-	if (result != 0)
-		messages = before;
+	messages = before;
 	return result;
 }
 
@@ -423,6 +425,8 @@ int darling_dmg_attach_with_mount_options(darling_dmg_image* image, const struct
 	image->attachMessages.clear();
 	// As hdiutil attach does on macOS, an image that is attached already is not mounted again.
 	int attached = darling_dmg_attached_mount_point(image, mount_point, mount_point_size);
+	if (!attached)
+		return 0;
 	if (attached != ENOENT)
 		return attached;
 
@@ -477,6 +481,40 @@ int darling_dmg_attach_with_mount_options(darling_dmg_image* image, const struct
 	return 0;
 }
 
+int darling_dmg_prepare_detach(const char* mount_point, int* fd)
+{
+	if (!fd || !mount_point)
+		return EINVAL;
+	*fd = -1;
+	char marker;
+	if (getxattr(mount_point, DARLING_DMG_IMAGE_WRITABLE_XATTR, &marker, sizeof(marker), 0, 0) != 1)
+		return 0;
+	char backing[PATH_MAX];
+	const auto size = getxattr(mount_point, DARLING_DMG_IMAGE_PATH_XATTR, backing, sizeof(backing) - 1, 0, 0);
+	if (size <= 0 || size >= ssize_t(sizeof(backing)) || memchr(backing, '\0', size))
+		return EIO;
+	backing[size] = '\0';
+	*fd = open(backing, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	return 0;
+}
+
+int darling_dmg_finish_detach(int fd, int force)
+{
+	if (fd < 0)
+		return 0;
+	int result = 0;
+	struct stat info;
+	if (fstat(fd, &info))
+		result = errno;
+	else
+	{
+		try { result = HFSWriteVolume::waitForMountClose(fd, S_ISDIR(info.st_mode), force ? 5 : 300) || force ? 0 : EBUSY; }
+		catch (const std::exception&) { result = EIO; }
+	}
+	close(fd);
+	return result;
+}
+
 int darling_dmg_detach(const char* mount_point, int force)
 {
 	if (mount_point == nullptr)
@@ -486,9 +524,18 @@ int darling_dmg_detach(const char* mount_point, int force)
 	if (realpath(mount_point, path) == nullptr || !isMountPoint(path))
 		return ENOENT;
 
+	int fd;
+	const int prepared = darling_dmg_prepare_detach(path, &fd);
+	if (prepared)
+		return prepared;
 	if (unmount(path, force ? MNT_FORCE : 0) != 0)
-		return errno;
-
+	{
+		const int code = errno;
+		if (fd >= 0)
+			close(fd);
+		return code;
+	}
+	const int result = darling_dmg_finish_detach(fd, force);
 	rmdir(path);
-	return 0;
+	return result;
 }

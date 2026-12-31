@@ -196,7 +196,8 @@ An interruption can leave a partly updated tree, allocation map, or pair of
 volume headers. A file or directory changed since the preceding flush may be
 missing or partially updated. In-place file writes can leave partial file
 data. The volume stays marked as in use and can only be read from then on. To
-write again, copy its files to a new image.
+write again, copy its files to a new image, for instance with
+`hdiutil create -srcfolder`.
 
 Sparse images default to 1 MiB bands and store the virtual size as a 64-bit
 sector count. The first index has 1008 entries and each continuation has 1010.
@@ -204,6 +205,8 @@ The reader accepts bands in any order and limits the index to 65,536
 continuations and about four million populated bands. Sparse bundles use
 `Info.plist`, `Info.bckup`, `token`, and hexadecimal names in `bands`.
 Both formats support growth and keep writes of zeros to absent bands sparse.
+The image command library can package these volumes as writable, read-only
+or zlib-compressed UDIF images.
 
 Build tests with `-DWITH_DMG_TESTS=ON`. The writer suite uses `fsck.hfsplus`
 if it is available on PATH or supplied via `-DDMG_FSCK_HFSPLUS=/path/to/fsck.hfsplus`.
@@ -219,3 +222,60 @@ is unavailable.
 ```sh
 test/test-fuse-write.sh build/darling-dmg build/FuseWriteImage
 ```
+
+
+## hdiutil in Darling
+
+```sh
+hdiutil create -size 64m -fs HFS+ -volname Example image
+hdiutil create -srcfolder Folder -fs HFSX archive
+hdiutil create -size 128m -type SPARSEBUNDLE -layout NONE bundle
+hdiutil attach -mountpoint /Volumes/Example image.dmg
+hdiutil detach /Volumes/Example
+hdiutil convert archive.dmg -format UDRW -o writable
+```
+
+`create` accepts `-size` in 512-byte sectors or with the suffixes
+`b`, `k`, `m`, `g`, `t`, `p`, and `e`. It also accepts
+`-megabytes` and `-sectors`. It creates unjournaled HFS+ and
+case-sensitive HFS+ or HFSX. The available layouts are `NONE` for a bare
+volume, `SPUD` for an Apple Partition Map, and `GPTSPUD` for GPT.
+The default file system is HFS+, where current macOS versions use APFS.
+Without a source folder the image is UDRW, a plain disk. `SPARSE` creates a
+sparse image and `SPARSEBUNDLE` creates a sparse bundle. With `-srcfolder`
+the default is UDZO, and `-format` selects another format.
+
+Folder import includes the contents, hard links, symlinks, modes,
+ownership, timestamps, extended attributes, Finder information, and
+resource forks. Creation times are used when the source reports them.
+When no size is supplied, the importer estimates the space required for the
+files, attributes, and filesystem metadata. Special source files such as
+devices and FIFOs are refused. The writer supports up to 1 MiB per general
+extended attribute. Larger resource forks can be streamed on Darwin
+through its resource-fork attribute interface.
+
+`create` and `convert` also accept `-ov`, `-plist`, `-quiet`, and
+`-verbose`. Without `-ov`, an existing destination causes an error.
+Failed creation or conversion discards the staged new image. `create -attach`
+attaches the image after publication. `convert` accepts `UDRW`, `UDRO`,
+`UDZO`, `UDSP`, and `UDSB`. Resize is outside this implementation.
+
+`attach` tries a writable mount on eligible images produced by the writer.
+`-readonly` requests a read-only mount and `-readwrite` reports the reason
+if the image can only be mounted read-only. The mount point, browsing, and
+plist options use the existing attach path. `detach` waits for a writable
+mount to release its image lock and verifies its clean volume headers. With
+`-force` it waits a few seconds only, as files which are still open keep the
+volume in use until they are closed.
+
+BSD flags set in the guest are kept in the catalog, except `UF_HIDDEN` and
+`UF_COMPRESSED`. The ownership recorded in the volume applies on a writable
+mount, where macOS ignores it by default.
+
+With `-DWITH_DMG_TESTS=ON`, the Linux suite exercises the image command
+library without a guest or kernel mount. `-DDMG_LONG_WRITE_TESTS=ON` also
+registers the full 25-direction conversion matrix. For the real Linux mount
+test, a third argument can name a runner that executes its arguments as a
+different, non-root user. This part requires the host's FUSE `allow_other`
+support. The script checks access denial on a private file and reads
+through the same mount after the owner makes the file public.
