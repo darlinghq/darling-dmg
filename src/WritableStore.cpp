@@ -69,8 +69,12 @@ void lockImage(int fd, int mode)
 		if (errno == EWOULDBLOCK)
 			throw StorageError(EBUSY, "Image is locked (EBUSY)");
 		// A reader needs no lock where the file system has none: then nothing can write to the image either.
-		if (mode == LOCK_SH && (errno == ENOLCK || errno == ENOSYS || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP))
+		const bool none = errno == ENOLCK || errno == ENOSYS || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP;
+		if (none && mode == LOCK_SH)
 			return;
+		// NFS gives EBADF: it has no exclusive lock for a descriptor which was opened for reading.
+		if (none || errno == EBADF)
+			throw StorageError(EROFS, "The image cannot be locked for writing on its file system");
 		fail("Lock image");
 	}
 }

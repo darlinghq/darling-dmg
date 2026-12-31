@@ -125,7 +125,7 @@ if (WITH_DMG_TESTS)
 	add_executable(HFSWriteTest test/test-hfs-write.cpp test/HFSWriteCheck.cpp)
 	target_include_directories(HFSWriteTest PRIVATE src)
 	target_link_libraries(HFSWriteTest dmg Threads::Threads -licuuc -lz)
-	set(dmg_write_suites containers sparse-indexes operations random scale fill interruption reproducer)
+	set(dmg_write_suites containers sparse-indexes operations names links random scale fill interruption reproducer)
 	if (DMG_LONG_WRITE_TESTS)
 		list(APPEND dmg_write_suites fill-long large-geometry performance throughput throughput-sync
 			letters fragmented-attributes reproducer-matrix)

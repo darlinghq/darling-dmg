@@ -11,6 +11,7 @@
 #include <unicode/utf8.h>
 #include "TempPath.h"
 #include "be.h"
+#include "unichar.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -570,6 +571,126 @@ void letters()
 		<< equivalent << " equivalent by HFS+ folding\n";
 }
 
+void names()
+{
+	// The mapping which fsck.hfsplus uses to compare names, found by its verdict on volumes with every code point
+	// placed between the names it is equal to, and all the others in a row. U+0000 comes last.
+	uint32_t crc = crc32(0, nullptr, 0);
+	for (uint32_t c = 0; c < 0x10000; ++c)
+	{
+		const uint16_t folded = foldHFSPlus(c);
+		const uint8_t bytes[] = {uint8_t(folded >> 8), uint8_t(folded)};
+		crc = crc32(crc, bytes, sizeof(bytes));
+	}
+	require(crc == 0x46291121, "the case folding of HFS+ names changed");
+
+	Fixture image(128 * MiB);
+	auto& v = *image.volume;
+	std::map<HFSWriteVolume::CNID, std::pair<HFSWriteVolume::CNID, std::string>> files;
+	unsigned equivalent = 0;
+	const auto add = [&](HFSWriteVolume::CNID folder, const std::string& name) {
+		try { files[v.create(HFSWriteVolume::Reference::child(folder, name), 0644, 0, 0).status.st_ino] = {folder, name}; }
+		catch (const StorageError& failure)
+		{
+			if (failure.code().value() != EEXIST)
+				throw;
+			++equivalent;
+		}
+	};
+	const auto letters = v.mkdir(HFSWriteVolume::Reference::path("/One"), 0755, 0, 0).status.st_ino;
+	const auto strings = v.mkdir(HFSWriteVolume::Reference::path("/Many"), 0755, 0, 0).status.st_ino;
+	std::vector<unsigned> disputed;
+	for (unsigned c = 1; c < 0x10000; ++c)
+	{
+		// All of the letters with case are in what is left. An ideograph or a syllable is like the next one.
+		if (U_IS_SURROGATE(c) || c == '/' || c == '.' || (c >= 0x3100 && c < 0xf900 && c % 64))
+			continue;
+		add(letters, utf8Letter(c));
+		if (c > 0x7f && (u_tolower(c) != UChar32(c) || u_toupper(c) != UChar32(c) || !foldHFSPlus(c)))
+			disputed.push_back(c);
+	}
+	std::mt19937 random(168);
+	for (unsigned i = 0; i < 15000; ++i)
+	{
+		// A few characters, so that many names share a beginning.
+		std::string name;
+		const unsigned base = random() % disputed.size();
+		for (unsigned length = 1 + random() % 4; length; --length)
+			name += utf8Letter(random() % 4 ? disputed[(base + random() % 6) % disputed.size()] : 'a' + random() % 3);
+		if (random() % 8 == 0)
+			name += utf8Letter(0x10400 + random() % 80);
+		add(strings, name);
+	}
+	for (const auto& file : files)
+	{
+		require(v.stat(HFSWriteVolume::Reference::child(file.second.first, file.second.second)).status.st_ino == file.first,
+			"a name does not lead to its file");
+	}
+	image.closeWriter();
+	image.checkDisk();
+	std::cout << files.size() << " names, " << equivalent << " equal to another one\n";
+}
+
+void largeAttributes()
+{
+	// The list has what a program can read through Linux: attributes up to 64 KiB. It needs none of their data.
+	Fixture image(16 * MiB);
+	auto& v = *image.volume;
+	v.create("/file", 0644);
+	v.setXattr("/file", "org.example.small", Bytes(3, 1));
+	v.setXattr("/file", "org.example.64k", Bytes(65536, 2));
+	v.setXattr("/file", "org.example.larger", Bytes(65537, 3));
+	v.setXattr("/file", "org.example.other", Bytes(65535, 4));
+	image.closeWriter();
+	const auto check = [&] {
+		const auto disk = image.reader();
+		const auto names = disk.volume->listXattr("/file");
+		require(std::set<std::string>(names.begin(), names.end()) ==
+			std::set<std::string>{"org.example.small", "org.example.64k", "org.example.other"},
+			"wrong list of extended attributes");
+		require(disk.volume->getXattr("/file", "org.example.small") == Bytes(3, 1), "small attribute differs");
+	};
+	check();
+
+	// macOS allows more than the writer. The record says 5 MiB here, and its extents do not fit that.
+	const int fd = open(image.path.c_str(), O_RDWR | O_CLOEXEC);
+	require(fd >= 0, "cannot open the test image");
+	Bytes bytes(16 * MiB);
+	require(pread(fd, bytes.data(), bytes.size(), 0) == ssize_t(bytes.size()), "cannot read the test image");
+	for (uint32_t size : {65535U, 65537U})
+	{
+		Bytes field(8);
+		HFSWrite::put32(field, 4, size);
+		field.insert(field.begin(), {0, 0, 0, 0x20, 0, 0, 0, 0});
+		const auto at = std::search(bytes.begin(), bytes.end(), field.begin(), field.end());
+		require(at != bytes.end(), "no record of the attribute fork");
+		const uint8_t large[] = {0, 0x50, 0, 0};
+		require(pwrite(fd, large, sizeof(large), at - bytes.begin() + 12) == sizeof(large), "cannot change the record");
+	}
+	close(fd);
+	const auto disk = image.reader();
+	require(disk.volume->listXattr("/file").size() == 2, "a large attribute hides the others");
+	require(disk.volume->getXattr("/file", "org.example.small") == Bytes(3, 1), "small attribute differs");
+	try { disk.volume->getXattr("/file", "org.example.larger"); }
+	catch (const std::exception&) { return; }
+	throw std::runtime_error("read an attribute without all of its extents");
+}
+
+void ownerModes()
+{
+	// As on other file systems, a new owner takes the set-ID bits of a file, but not a folder's.
+	Fixture image(16 * MiB);
+	auto& v = *image.volume;
+	v.create("/file", 06755);
+	v.mkdir("/folder", 02755);
+	v.chown("/file", 501, 20);
+	v.chown("/folder", 501, 20);
+	require((v.stat("/file").status.st_mode & 07777) == 0755, "a new owner got a set-ID file");
+	require((v.stat("/folder").status.st_mode & 07777) == 02755, "a folder lost its set-group-ID bit");
+	image.closeWriter();
+	image.checkDisk();
+}
+
 void mapNodes()
 {
 	using namespace HFSWrite;
@@ -789,7 +910,9 @@ void modelCheck(ReadOnlyVolume& disk, const std::map<std::string, Model>& model)
 				(expected.data.empty() || read(*file, 0, expected.data.size()) == expected.data), "data differs: " + path);
 		}
 		const auto attributes = disk.listXattr(path);
-		require(attributes.size() == expected.attrs.size(), "attribute count differs: " + path);
+		require(attributes.size() == size_t(std::count_if(expected.attrs.begin(), expected.attrs.end(),
+			[](const std::pair<const std::string, Bytes>& attr) { return attr.second.size() <= 65536; })),
+			"attribute count differs: " + path);
 		for (const auto& attr : expected.attrs)
 			require(disk.getXattr(path, attr.first) == attr.second, "attribute value differs: " + path);
 	}
@@ -1050,6 +1173,428 @@ void randomSeed(uint32_t seed, std::size_t operations)
 	checkHFSImage(disk, 0, range.length);
 	fsck(diskPath);
 	std::cout << "seed " << seed << ", " << operations << " operations, " << noSpace << " ENOSPC\n";
+}
+
+// Keeps the writes since the last flush apart, so that a test can look at the image as a power failure leaves it:
+// with any of them missing, or only some of their sectors there.
+class CrashStore : public FaultStore
+{
+public:
+	explicit CrashStore(Bytes image) : FaultStore(std::move(image)), durable(bytes) {}
+	void write(const void* data, int32_t size, uint64_t offset) override
+	{
+		FaultStore::write(data, size, offset);
+		for (int32_t at = 0; at < size;)
+		{
+			const int32_t n = std::min<int32_t>(size - at, 512 - (offset + at) % 512);
+			const auto* first = static_cast<const uint8_t*>(data) + at;
+			pending.push_back({offset + at, Bytes(first, first + n)});
+			at += n;
+		}
+		if (observe)
+			observe();
+	}
+	void flush() override
+	{
+		for (const auto& sector : pending)
+			std::copy(sector.second.begin(), sector.second.end(), durable.begin() + sector.first);
+		pending.clear();
+		if (observe)
+			observe();
+	}
+	Bytes crash(std::mt19937& random) const
+	{
+		Bytes image = durable;
+		const unsigned chance = random() % 5;
+		for (const auto& sector : pending)
+			if (random() % 4 < chance)
+				std::copy(sector.second.begin(), sector.second.end(), image.begin() + sector.first);
+		return image;
+	}
+	std::function<void()> observe;
+	Bytes durable;
+	std::vector<std::pair<uint64_t, Bytes>> pending;
+};
+
+// Random operations on a few names which are equal to each other in several ways, with hard links and open files,
+// compared with a model. At random points the image is also looked at as after a power failure.
+void linksSeed(uint32_t seed, size_t operations)
+{
+	using Ref = HFSWriteVolume::Reference;
+	using Id = HFSWriteVolume::CNID;
+	struct Node
+	{
+		bool dir = false;
+		unsigned links = 1, opened = 0;
+		Bytes data;
+		std::map<std::string, Bytes> attrs;
+	};
+	struct Tree
+	{
+		std::map<Id, Node> nodes;
+		std::map<Id, std::map<unsigned, std::pair<std::string, Id>>> folders;
+	};
+	const bool binary = seed & 1;
+	// Name and class, without and with case. The same number means the same name.
+	struct Choice { std::string name; unsigned folded, exact; };
+	const std::string longName(254, 'n');
+	const std::vector<Choice> choices = {
+		{"a", 0, 0}, {"A", 0, 1}, {"b", 1, 2}, {"caf\xc3\xa9", 2, 3}, {"cafe\xcc\x81", 2, 3}, {"CAF\xc3\x89", 2, 4},
+		{"\xd3\x94z", 3, 5}, {"\xd3\x95" "a", 4, 6}, {"\xd3\x94" "a", 5, 7}, {"x\xe2\x80\x8dy", 6, 8}, {"xY", 6, 9},
+		{longName + "o", 7, 10}, {longName + "O", 7, 11}, {longName + "p", 8, 12}, {"p:q", 9, 13},
+		{"\xf0\x9f\x8d\x8e", 10, 14}, {"\xef\xbf\xbd", 11, 15}, {"c", 12, 16}, {"d", 13, 17}, {"E", 14, 18}, {"e", 14, 19}};
+	std::mt19937 random(seed);
+	const uint32_t block = 512U << (seed % 4);
+	auto store = std::make_shared<CrashStore>(Bytes((2 + seed % 3) * MiB));
+	const VolumeRange range{0, store->length()};
+	HFSWriteVolume::Format format;
+	format.caseSensitive = binary;
+	format.blockSize = block;
+	HFSWriteVolume::format(store, range, format);
+	auto volume = HFSWriteVolume::open(store, range);
+	Tree now, flushed;
+	std::set<Id> changed; // since the last completed flush
+	now.nodes[HFSWriteVolume::Root].dir = true;
+	now.folders[HFSWriteVolume::Root];
+	flushed = now;
+	// An operation on a nearly full volume flushes what is there by itself: then "flushed" is out of date.
+	bool closing = false, publishing = false, touched = false, full = false;
+	size_t crashes = 0, refusals = 0, reopened = 0, noSpace = 0;
+
+	const auto compare = [&](HFSWriteVolume& v, const Tree& tree) {
+		for (const auto& folder : tree.folders)
+		{
+			const auto list = v.listDirectory(Ref::inode(folder.first));
+			require(list.size() == folder.second.size(), "folder count differs");
+			for (const auto& child : folder.second)
+			{
+				const auto entry = v.stat(Ref::child(folder.first, child.second.first));
+				require(entry.status.st_ino == child.second.second, "name leads to another file");
+			}
+		}
+		for (const auto& node : tree.nodes)
+		{
+			const auto entry = v.stat(Ref::inode(node.first));
+			if (node.second.dir)
+				continue;
+			require(entry.status.st_nlink == node.second.links, "link count differs");
+			Bytes data(node.second.data.size() + 1);
+			require(v.read(Ref::inode(node.first), data.data(), data.size(), 0) == int32_t(node.second.data.size()), "length differs");
+			data.pop_back();
+			require(data == node.second.data, "data differs");
+			require(v.listXattr(Ref::inode(node.first)).size() == node.second.attrs.size(), "attribute count differs");
+			for (const auto& attr : node.second.attrs)
+				require(v.getXattr(Ref::inode(node.first), attr.first) == attr.second, "attribute differs");
+		}
+	};
+	const auto crash = [&] {
+		++crashes;
+		auto after = std::make_shared<CrashStore>(store->crash(random));
+		std::unique_ptr<HFSWriteVolume> v;
+		try { v = HFSWriteVolume::open(after, range); }
+		catch (const StorageError& failure)
+		{
+			require(failure.code().value() == EROFS, "wrong error after a power failure");
+			++refusals;
+		}
+		if (v)
+		{
+			// Before the first change, or with all of close() done.
+			require(closing || !touched, "a volume in use was accepted after a power failure");
+			compare(*v, closing ? now : flushed);
+			v->close();
+			++reopened;
+		}
+		if (publishing || full)
+			return;
+		// Nothing but the data of files is written between two flushes: what was flushed is there.
+		HFSHighLevelVolume reader(std::make_shared<HFSVolume>(after));
+		std::function<void(Id, const std::string&)> walk = [&](Id folder, const std::string& path) {
+			const auto list = reader.listDirectory(path.empty() ? "/" : path);
+			require(list.size() == flushed.folders.at(folder).size(), "a flushed folder differs after a power failure");
+			for (const auto& child : flushed.folders.at(folder))
+			{
+				const auto name = path + "/" + child.second.first;
+				const auto& node = flushed.nodes.at(child.second.second);
+				if (node.dir)
+					walk(child.second.second, name);
+				else if (!changed.count(child.second.second))
+				{
+					auto file = reader.openFile(name);
+					require(file->length() == node.data.size() &&
+						(node.data.empty() || read(*file, 0, node.data.size()) == node.data), "flushed data differs after a power failure");
+				}
+			}
+		};
+		walk(HFSWriteVolume::Root, "");
+	};
+	store->observe = [&] {
+		if (random() % (publishing ? 40 : 150) == 0)
+			crash();
+	};
+
+	const auto pick = [&](bool dir) {
+		std::vector<Id> ids;
+		for (const auto& node : now.nodes)
+			if (node.second.dir == dir && (!dir || now.folders.count(node.first)))
+				ids.push_back(node.first);
+		return ids.empty() ? 0 : ids[random() % ids.size()];
+	};
+	const auto drop = [&](Id id) {
+		auto& node = now.nodes.at(id);
+		changed.insert(id);
+		if (node.dir)
+		{
+			now.folders.erase(id);
+			now.nodes.erase(id);
+		}
+		else if (!--node.links && !node.opened)
+			now.nodes.erase(id);
+	};
+	const auto parentOf = [&](Id id) -> Id {
+		for (const auto& folder : now.folders)
+			for (const auto& child : folder.second)
+				if (child.second.second == id)
+					return folder.first;
+		return 0;
+	};
+	for (size_t step = 0; step < operations; ++step)
+	{
+		const auto space = volume->statfs();
+		full = full || space.f_bavail * space.f_bsize < 512 * 1024;
+		const Id folder = pick(true), target = pick(true), file = pick(false);
+		const auto& from = choices[random() % choices.size()];
+		const auto& to = choices[random() % choices.size()];
+		const unsigned fromClass = binary ? from.exact : from.folded, toClass = binary ? to.exact : to.folded;
+		auto& children = now.folders.at(folder);
+		auto& others = now.folders.at(target);
+		const auto source = children.find(fromClass);
+		const auto existing = others.find(toClass);
+		const auto ref = Ref::child(folder, from.name), destination = Ref::child(target, to.name);
+		const auto attr = "org.example." + std::to_string(random() % 3);
+		try
+		{
+			switch (random() % 14)
+			{
+				case 0: case 1:
+					if (source != children.end())
+						expect(EEXIST, [&] { volume->create(ref, 0644, 1, 2); });
+					else
+					{
+						const Id id = volume->create(ref, 0644, 1, 2).status.st_ino;
+						now.nodes[id];
+						children[fromClass] = {from.name, id};
+						changed.insert(id);
+					}
+					break;
+				case 2:
+					if (source == children.end() && now.folders.size() < 9)
+					{
+						const Id id = volume->mkdir(ref, 0755, 1, 2).status.st_ino;
+						now.nodes[id].dir = true;
+						now.folders[id];
+						children[fromClass] = {from.name, id};
+					}
+					break;
+				case 3: case 4:
+					if (source == children.end())
+						expect(ENOENT, [&] { volume->unlink(ref); });
+					else if (now.nodes.at(source->second.second).dir)
+						expect(EISDIR, [&] { volume->unlink(ref); });
+					else
+					{
+						volume->unlink(ref);
+						const Id id = source->second.second;
+						children.erase(source);
+						drop(id);
+					}
+					break;
+				case 5:
+					if (source != children.end() && now.nodes.at(source->second.second).dir)
+					{
+						const Id id = source->second.second;
+						if (!now.folders.at(id).empty())
+							expect(ENOTEMPTY, [&] { volume->rmdir(ref); });
+						else
+						{
+							volume->rmdir(ref);
+							children.erase(source);
+							drop(id);
+						}
+					}
+					break;
+				case 6: case 7:
+				{
+					if (source == children.end())
+					{
+						expect(ENOENT, [&] { volume->rename(ref, destination); });
+						break;
+					}
+					const Id id = source->second.second;
+					const bool dir = now.nodes.at(id).dir;
+					bool inside = false;
+					for (Id at = target; dir && at && !inside; at = parentOf(at))
+						inside = at == id;
+					if (inside)
+						expect(EINVAL, [&] { volume->rename(ref, destination); });
+					else if (existing != others.end() && (folder != target || fromClass != toClass))
+					{
+						const Id old = existing->second.second;
+						if (old == id)
+							volume->rename(ref, destination); // both names stay
+						else if (now.nodes.at(old).dir != dir)
+							expect(dir ? ENOTDIR : EISDIR, [&] { volume->rename(ref, destination); });
+						else if (dir && !now.folders.at(old).empty())
+							expect(ENOTEMPTY, [&] { volume->rename(ref, destination); });
+						else
+						{
+							volume->rename(ref, destination);
+							children.erase(source);
+							others[toClass] = {to.name, id};
+							drop(old);
+							changed.insert(id);
+						}
+					}
+					else
+					{
+						volume->rename(ref, destination);
+						children.erase(source);
+						others[toClass] = {to.name, id};
+						changed.insert(id);
+					}
+					break;
+				}
+				case 8:
+					if (!file)
+						break;
+					if (!now.nodes.at(file).links)
+						expect(existing == others.end() ? ENOENT : EEXIST, [&] {
+							try { volume->link(Ref::inode(file), destination); }
+							catch (const StorageError& failure)
+							{
+								if (failure.code().value() == ENOENT && existing != others.end())
+									throw StorageError(EEXIST, failure.what()); // either answer is right
+								throw;
+							}
+						});
+					else if (existing != others.end())
+						expect(EEXIST, [&] { volume->link(Ref::inode(file), destination); });
+					else
+					{
+						volume->link(Ref::inode(file), destination);
+						others[toClass] = {to.name, file};
+						++now.nodes.at(file).links;
+						changed.insert(file);
+					}
+					break;
+				case 9: case 10:
+					if (file)
+					{
+						auto& data = now.nodes.at(file).data;
+						const size_t start = random() % 3 ? random() % (data.size() + 1) : random() % 60000;
+						Bytes bytes(1 + random() % 20000);
+						for (auto& byte : bytes)
+							byte = random();
+						changed.insert(file);
+						volume->write(Ref::inode(file), bytes.data(), bytes.size(), start);
+						data.resize(std::max(data.size(), start + bytes.size()));
+						std::copy(bytes.begin(), bytes.end(), data.begin() + start);
+					}
+					break;
+				case 11:
+					if (file)
+					{
+						HFSWriteVolume::Attributes size;
+						size.fields = HFSWriteVolume::Attributes::Size;
+						size.size = random() % 50000;
+						changed.insert(file);
+						volume->setattr(Ref::inode(file), size);
+						now.nodes.at(file).data.resize(size.size);
+					}
+					break;
+				case 12:
+					if (file)
+					{
+						auto& node = now.nodes.at(file);
+						changed.insert(file);
+						if (node.attrs.count(attr) && random() % 2)
+						{
+							volume->removeXattr(Ref::inode(file), attr);
+							node.attrs.erase(attr);
+						}
+						else
+						{
+							const Bytes value(random() % 4 ? random() % 300 : random() % 20000, uint8_t(random()));
+							volume->setXattr(Ref::inode(file), attr, value);
+							node.attrs[attr] = value;
+						}
+					}
+					break;
+				case 13:
+					if (file)
+					{
+						auto& node = now.nodes.at(file);
+						if (node.opened && random() % 2)
+						{
+							volume->release(file);
+							changed.insert(file);
+							if (!--node.opened && !node.links)
+								now.nodes.erase(file);
+						}
+						else if (node.links)
+						{
+							volume->retain(file);
+							++node.opened;
+						}
+					}
+					break;
+			}
+		}
+		catch (const StorageError& failure)
+		{
+			if (failure.code().value() != ENOSPC)
+				throw;
+			++noSpace;
+		}
+		touched = true;
+		if (random() % 90 == 0)
+		{
+			publishing = true;
+			volume->flush();
+			publishing = full = false;
+			flushed = now;
+			changed.clear();
+			compare(*volume, now);
+		}
+		if (random() % 400 == 0)
+		{
+			for (auto node = now.nodes.begin(); node != now.nodes.end();)
+			{
+				for (; node->second.opened; --node->second.opened)
+					volume->release(node->first);
+				node = node->second.links ? std::next(node) : now.nodes.erase(node);
+			}
+			publishing = closing = true;
+			volume->close();
+			publishing = closing = touched = full = false;
+			checkHFSImage(*store, 0, range.length);
+			volume = HFSWriteVolume::open(store, range);
+			compare(*volume, now);
+			flushed = now;
+			changed.clear();
+		}
+	}
+	for (auto& node : now.nodes)
+		for (; node.second.opened; --node.second.opened)
+			volume->release(node.first);
+	store->observe = nullptr;
+	volume->close();
+	Scratch scratch;
+	const auto path = scratch.file("links.img");
+	extract(*store, range, path, "");
+	fsck(path);
+	std::cout << "links seed " << seed << ", " << operations << " operations, " << noSpace << " ENOSPC, " << crashes
+		<< " power failures: " << refusals << " refused, " << reopened << " complete\n";
 }
 
 void scale()
@@ -1473,6 +2018,8 @@ int main(int argc, char** argv)
 		else if (suite == "operations")
 		{
 			mapNodes();
+			largeAttributes();
+			ownerModes();
 			operations();
 			refusal();
 		}
@@ -1484,10 +2031,18 @@ int main(int argc, char** argv)
 				catch (const std::exception& e) { throw std::runtime_error("seed " + std::to_string(0x482b + seed) + " " + e.what()); }
 			}
 		}
+		else if (suite == "links")
+			for (uint32_t seed = 0; seed < 12; ++seed)
+			{
+				try { linksSeed(seed, 2500); }
+				catch (const std::exception& e) { throw std::runtime_error("links seed " + std::to_string(seed) + " " + e.what()); }
+			}
 		else if (suite == "scale")
 			scale();
 		else if (suite == "large-geometry")
 			largeGeometry();
+		else if (suite == "names")
+			names();
 		else if (suite == "letters")
 			letters();
 		else if (suite == "fragmented-attributes")

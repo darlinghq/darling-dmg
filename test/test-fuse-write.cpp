@@ -19,9 +19,24 @@
 #include <limits>
 #include <random>
 #include <openssl/sha.h>
+#include <sys/file.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+
+static int lockFailure = 0;
+
+// Replaces the C library's in the image library as well.
+extern "C" int flock(int fd, int operation) noexcept
+{
+	if (lockFailure && (operation & LOCK_EX))
+	{
+		errno = lockFailure;
+		return -1;
+	}
+	return syscall(SYS_flock, fd, operation);
+}
 
 namespace
 {
@@ -327,9 +342,17 @@ void operations()
 		reopened.volume->stat("/Dir/saved-link").st_nlink == 2, "read-only reopen lost the hard link");
 
 	auto volume = HFSWriteVolume::open(image.path);
+	volume->setXattr(Ref::inode(survivor), "org.example.64k", Bytes(65536, 1));
+	volume->setXattr(Ref::inode(survivor), "org.example.larger", Bytes(65537, 1));
 	volume->chflags(Ref::inode(survivor), 2);
 	volume->close();
 	server = Session::openImage(image.path);
+	const auto readable = server->listxattr(survivor);
+	const std::string attributes64(readable.begin(), readable.end());
+	require(attributes64.find("user.org.example.64k") != std::string::npos &&
+		attributes64.find("larger") == std::string::npos, "the list has an attribute which Linux cannot return");
+	require(server->getxattr(survivor, "user.org.example.64k").size() == 65536, "64 KiB attribute");
+	expect(E2BIG, [&] { server->getxattr(survivor, "user.org.example.larger"); });
 	expect(EPERM, [&] { server->open(survivor, O_WRONLY); });
 	expect(EPERM, [&] { server->unlink(dir, "Caf\xc3\xa9:1"); });
 	const auto temporary = server->create(Root, "fill", 0600, 1000, 1001, O_RDWR);
@@ -494,6 +517,13 @@ void admission()
 	}
 
 	Image image(8 * MiB);
+	// A file system without locks, or NFS, which refuses only this one, still allows a read-only mount.
+	for (const int code : {ENOLCK, EBADF})
+	{
+		lockFailure = code;
+		expect(EROFS, [&] { Session::openImage(image.path); });
+		lockFailure = 0;
+	}
 	if (getuid() != 0)
 	{
 		require(chmod(image.path.c_str(), 0444) == 0, "cannot restrict backing image permissions");
