@@ -16,6 +16,7 @@ struct DiskImage
 	std::shared_ptr<ReadOnlyVolume> volume;
 	// The disk as recorded, if the image is one of a floppy's tracks; null otherwise.
 	std::shared_ptr<MOOFReader> floppy;
+	std::shared_ptr<void> mountLock;
 
 	std::string volumeName() const;
 	int duplicateDescriptor(int minimum = 0) const;
@@ -26,6 +27,7 @@ struct DiskImage
 // image this code reads or has no supported volume, and the reader exceptions for damaged images.
 void openDiskImage(const char* path, DiskImage& image);
 void openDiskImage(int fd, DiskImage& image);
+void openMountedDiskImage(const char* path, DiskImage& image, int expectedDescriptor = -1);
 // Reopens an inherited data-fork descriptor while using path only to find its
 // extended-attribute or AppleDouble resource fork.
 void openDiskImage(int fd, const char* path, DiskImage& image);

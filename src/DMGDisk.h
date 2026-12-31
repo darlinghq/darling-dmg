@@ -4,6 +4,7 @@
 #include "Reader.h"
 #include "dmg.h"
 #include "CacheZone.h"
+#include <memory>
 #include <libxml/parser.h>
 #include <libxml/xpath.h>
 
@@ -41,7 +42,7 @@ private:
 	std::shared_ptr<Reader> m_reader;
 	std::vector<Partition> m_partitions;
 	UDIFResourceFile m_udif;
-	xmlDocPtr m_kolyXML;
+	std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> m_kolyXML;
 	CacheZone m_zone;
 };
 

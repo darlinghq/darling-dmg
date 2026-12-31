@@ -19,13 +19,14 @@ public:
 	~HFSVolume();
 	
 	void usage(uint64_t& totalBytes, uint64_t& freeBytes) const;
+	uint32_t lastMountedVersion() const;
 	uint32_t blockSize() const;
 	void itemCounts(uint32_t& files, uint32_t& folders) const;
 	HFSCatalogBTree* rootCatalogTree();
 	std::string volumeName(); // see HFSCatalogBTree::volumeName
 
 	bool isHFSX() const;
-	inline HFSAttributeBTree* attributes() { return m_attributes; }
+	inline HFSAttributeBTree* attributes() { return m_attributes.get(); }
 	inline uint64_t volumeSize() const { return m_reader->length(); }
 	
 	static bool isHFSPlus(std::shared_ptr<Reader> reader);
@@ -37,13 +38,15 @@ private:
 private:
 	std::shared_ptr<Reader> m_reader;
 	std::shared_ptr<Reader> m_embeddedReader;
-	HFSExtentsOverflowBTree* m_overflowExtents;
-	HFSAttributeBTree* m_attributes;
-	HFSPlusVolumeHeader m_header;
 	CacheZone m_fileZone, m_btreeZone;
+	// These use the zones and the readers above, so they are declared, and destroyed, in this order.
+	std::unique_ptr<HFSExtentsOverflowBTree> m_overflowExtents;
+	std::unique_ptr<HFSAttributeBTree> m_attributes;
+	HFSPlusVolumeHeader m_header;
 	
 	friend class HFSBTree;
 	friend class HFSFork;
+	friend class HFSAttributeBTree;
 };
 
 #endif

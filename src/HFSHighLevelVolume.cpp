@@ -293,9 +293,11 @@ std::vector<std::string> HFSHighLevelVolume::listXattr(const std::string& path)
 
 	if (m_volume->attributes())
 	{
-		for (const auto& kv : m_volume->attributes()->getattr(be(ff.file.fileID))) {
-			if (!(ff.file.permissions.ownerFlags & HFS_PERM_OFLAG_COMPRESSED)  ||  kv.first != "com.apple.decmpfs")
-				output.push_back(kv.first);
+		// Linux has no way to read a larger one, so it is left out like a large resource fork: a program which copies
+		// all the attributes in the list would fail.
+		for (const auto& name : m_volume->attributes()->names(be(ff.file.fileID), MaxResourceXattr)) {
+			if (!(ff.file.permissions.ownerFlags & HFS_PERM_OFLAG_COMPRESSED)  ||  name != "com.apple.decmpfs")
+				output.push_back(name);
 		}
 	}
 
@@ -374,6 +376,9 @@ void HFSHighLevelVolume::hfs_nativeToStat(const HFSPlusCatalogFileOrFolder& ff, 
 	stat->st_ino = be(ff.file.fileID);
 	stat->st_blksize = 512;
 	stat->st_nlink = be(ff.file.permissions.special.linkCount);
+	// TN1150 reserves the link count for hard-link inodes. Ordinary records may carry zero.
+	if (be(ff.file.recordType) == RecordType::kHFSPlusFileRecord && stat->st_nlink == 0)
+		stat->st_nlink = 1;
 
 	if (be(ff.file.recordType) == RecordType::kHFSPlusFileRecord)
 	{

@@ -2,6 +2,7 @@
 
 // ISO 9660 images, built here as laid out in ECMA-119, the Joliet Specification, SUSP and RRIP.
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "ISO9660Volume.h"
 #include "apm.h"
@@ -100,24 +101,24 @@ Bytes plainISO()
 
 struct Opened
 {
-	char path[32] = "/tmp/iso-test-XXXXXX";
+	std::string path = testTempPath("iso-test-XXXXXX");
 	DiskImage image;
 	explicit Opened(const Bytes& data)
 	{
-		const int fd = mkstemp(path);
+		const int fd = mkstemp(&path[0]);
 		CHECK(fd >= 0 && write(fd, data.data(), data.size()) == ssize_t(data.size()));
 		close(fd);
 		try
 		{
-			openDiskImage(path, image);
+			openDiskImage(path.c_str(), image);
 		}
 		catch (...)
 		{
-			unlink(path);
+			unlink(path.c_str());
 			throw;
 		}
 	}
-	~Opened() { unlink(path); }
+	~Opened() { unlink(path.c_str()); }
 	ReadOnlyVolume& volume() { return *image.volume; }
 	string read(const string& file, uint64_t offset = 0)
 	{

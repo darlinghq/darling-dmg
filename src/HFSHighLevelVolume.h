@@ -18,6 +18,7 @@ class HFSHighLevelVolume : public HFSReadOnlyVolume
 public:
 	HFSHighLevelVolume(std::shared_ptr<HFSVolume> volume);
 
+	uint32_t lastMountedVersion() const { return m_volume->lastMountedVersion(); }
 	inline bool isHFSX() const { return m_volume->isHFSX(); }
 	inline uint64_t volumeSize() const { return m_volume->volumeSize(); }
 

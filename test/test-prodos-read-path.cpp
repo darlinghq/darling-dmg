@@ -3,6 +3,7 @@
 
 // Fixtures follow ProDOS 8 Technical Reference Manual, Appendix B, GS/OS Technical Note #8 (case bits).
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "MemoryReader.h"
 #include "ProDOSVolume.h"
@@ -268,7 +269,7 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int descriptor = mkstemp(m_path);
+		const int descriptor = mkstemp(&m_path[0]);
 		check(descriptor >= 0, "cannot create temporary ProDOS file");
 		size_t done = 0;
 		while (done < data.size())
@@ -281,10 +282,10 @@ public:
 		close(descriptor);
 		check(done == data.size(), "cannot write temporary ProDOS file");
 	}
-	~TempImage() { unlink(m_path); }
-	const char* path() const { return m_path; }
+	~TempImage() { unlink(m_path.c_str()); }
+	const char* path() const { return m_path.c_str(); }
 private:
-	char m_path[32] = "/tmp/prodos-test-XXXXXX";
+	std::string m_path = testTempPath("prodos-test-XXXXXX");
 };
 
 Bytes wrap2IMG(const Bytes& disk)

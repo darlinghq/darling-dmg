@@ -6,6 +6,7 @@
 // distances, 4096-byte window, zero-filled at the start of each chunk). That real DART files use it was checked
 // by decoding two real 1440K images and getting HFS volumes that fsck.hfs accepts (not included here).
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "exceptions.h"
 #include <algorithm>
@@ -247,20 +248,20 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int fd = mkstemp(m_path);
+		const int fd = mkstemp(&m_path[0]);
 		check(fd >= 0, "cannot create temporary image");
 		const bool written = write(fd, data.data(), data.size()) == ssize_t(data.size());
 		close(fd);
 		if (!written)
 		{
-			unlink(m_path);
+			unlink(m_path.c_str());
 			check(false, "cannot write temporary image");
 		}
 	}
-	~TempImage() { unlink(m_path); }
-	const char* path() const { return m_path; }
+	~TempImage() { unlink(m_path.c_str()); }
+	const char* path() const { return m_path.c_str(); }
 private:
-	char m_path[32] = "/tmp/dart-test-XXXXXX";
+	std::string m_path = testTempPath("dart-test-XXXXXX");
 };
 
 void expectOpens(const Bytes& file, const std::string& name)

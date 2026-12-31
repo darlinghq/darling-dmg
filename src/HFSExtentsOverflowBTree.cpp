@@ -63,18 +63,10 @@ int HFSExtentsOverflowBTree::cnidComparator(const Key* indexKey, const Key* desi
 	const HFSPlusExtentKey* indexExtentKey = reinterpret_cast<const HFSPlusExtentKey*>(indexKey);
 	const HFSPlusExtentKey* desiredExtentKey = reinterpret_cast<const HFSPlusExtentKey*>(desiredKey);
 
-	if (indexExtentKey->forkType > desiredExtentKey->forkType)
-		return 1;
-	else if (indexExtentKey->forkType < desiredExtentKey->forkType)
-		return -1;
-	else
-	{
-		if (be(indexExtentKey->fileID) > be(desiredExtentKey->fileID))
-			return 1;
-		else if (be(indexExtentKey->fileID) < be(desiredExtentKey->fileID))
-			return -1;
-		else
-			return 0;
-	}
+	// TN1150 compares file IDs before fork type. Both forks of a file can overflow.
+	if (be(indexExtentKey->fileID) != be(desiredExtentKey->fileID))
+		return be(indexExtentKey->fileID) < be(desiredExtentKey->fileID) ? -1 : 1;
+	if (indexExtentKey->forkType != desiredExtentKey->forkType)
+		return indexExtentKey->forkType < desiredExtentKey->forkType ? -1 : 1;
+	return 0;
 }
-

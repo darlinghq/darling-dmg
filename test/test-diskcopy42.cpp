@@ -2,6 +2,7 @@
 
 // Apple DiskCopy 4.2 images, built here as laid out in Apple II File Type Note $E0/$0005.
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "exceptions.h"
 #include <algorithm>
@@ -63,20 +64,20 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& data)
 	{
-		const int fd = mkstemp(m_path);
+		const int fd = mkstemp(&m_path[0]);
 		check(fd >= 0, "cannot create temporary image");
 		const bool written = write(fd, data.data(), data.size()) == ssize_t(data.size());
 		close(fd);
 		if (!written)
 		{
-			unlink(m_path);
+			unlink(m_path.c_str());
 			check(false, "cannot write temporary image");
 		}
 	}
-	~TempImage() { unlink(m_path); }
-	const char* path() const { return m_path; }
+	~TempImage() { unlink(m_path.c_str()); }
+	const char* path() const { return m_path.c_str(); }
 private:
-	char m_path[32] = "/tmp/dc42-test-XXXXXX";
+	std::string m_path = testTempPath("dc42-test-XXXXXX");
 };
 
 void expectOpens(const Bytes& file, const std::string& name)

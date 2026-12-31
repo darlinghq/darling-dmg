@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include "DiskImage.h"
 #include "ClassicHFSVolume.h"
 #include "MFSVolume.h"
@@ -21,6 +22,8 @@
 #include "TwoIMGReader.h"
 #include "be.h"
 #include "exceptions.h"
+#include "WritableStore.h"
+#include <unistd.h>
 #include <string.h>
 #include <algorithm>
 #include <vector>
@@ -165,12 +168,30 @@ int DiskImage::duplicateDescriptor(int minimum) const
 	return static_cast<FileReader&>(*file).duplicateDescriptor(minimum);
 }
 
-static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> resourceFork, DiskImage& image)
+static void readDiskImage(std::shared_ptr<FileReader> file, std::shared_ptr<Reader> resourceFork, DiskImage& image)
 {
 	image = DiskImage{};
-	image.file = std::move(file);
-	std::shared_ptr<Reader> content = image.file;
-	if (MacBinary::isMacBinary(content.get()))
+	image.file = file;
+	std::shared_ptr<Reader> content = file;
+	if (file->isDirectory())
+	{
+		const int directory = file->duplicateDescriptor();
+		if (directory < 0)
+			throw io_error("Cannot duplicate sparse bundle directory");
+		try
+		{
+			content = openSparseBundle(directory);
+		}
+		catch (...)
+		{
+			close(directory);
+			throw;
+		}
+		close(directory);
+	}
+	else if (auto sparse = openSparseImage(file))
+		content = std::move(sparse);
+	else if (MacBinary::isMacBinary(content.get()))
 	{
 		MacBinary wrapper(content);
 		content = wrapper.dataFork();
@@ -233,10 +254,14 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 		}
 	}
 
-	// A partition whose name carries no type (such as Whole_Disk) is identified by its contents.
+	// A partition whose name carries no type (such as Whole_Disk) or one that hdiutil did not recognize is
+	// identified by its contents.
+	const auto unknown = [](const PartitionedDisk::Partition& part) {
+		return part.type.empty() || part.type == "unknown partition";
+	};
 	for (size_t i = 0; i < parts.size(); i++)
 	{
-		if (!parts[i].type.empty())
+		if (!unknown(parts[i]))
 			continue;
 
 		image.volume = openIfMacVolume(partitionReader(image, i));
@@ -248,7 +273,7 @@ static void readDiskImage(std::shared_ptr<Reader> file, std::shared_ptr<Reader> 
 
 	for (size_t i = 0; i < parts.size(); ++i)
 	{
-		if ((parts[i].type.empty() || parts[i].type == "Apple_APFS") &&
+		if ((unknown(parts[i]) || parts[i].type == "Apple_APFS") &&
 				openIfAPFS(partitionReader(image, i), image))
 			return;
 	}
@@ -287,9 +312,41 @@ void openDiskImage(const char* path, DiskImage& image)
 {
 	auto file = std::make_shared<FileReader>(path);
 	std::shared_ptr<Reader> resource;
-	if (!MacBinary::isMacBinary(file.get()))
+	if (!file->isDirectory() && !MacBinary::isMacBinary(file.get()))
 		resource = imageResourceFork(path);
 	readDiskImage(std::move(file), std::move(resource), image);
+}
+
+void openMountedDiskImage(const char* path, DiskImage& image, int expectedDescriptor)
+{
+	auto file = std::make_shared<FileReader>(path);
+	const int fd = file->duplicateDescriptor();
+	if (fd < 0)
+		throw StorageError(errno, "Duplicate image descriptor");
+	std::shared_ptr<void> lock;
+	try
+	{
+		if (expectedDescriptor >= 0)
+		{
+			struct stat a, b;
+			if (fstat(fd, &a) || fstat(expectedDescriptor, &b))
+				throw StorageError(errno, "Stat image");
+			if (a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+				throw StorageError(ESTALE, "Image was replaced during open");
+		}
+		lock = lockImageForMount(fd, file->isDirectory());
+	}
+	catch (...)
+	{
+		::close(fd);
+		throw;
+	}
+	::close(fd);
+	std::shared_ptr<Reader> resource;
+	if (!file->isDirectory() && !MacBinary::isMacBinary(file.get()))
+		resource = imageResourceFork(path);
+	readDiskImage(std::move(file), std::move(resource), image);
+	image.mountLock = std::move(lock);
 }
 
 void openDiskImage(int fd, DiskImage& image)
@@ -301,7 +358,7 @@ void openDiskImage(int fd, const char* path, DiskImage& image)
 {
 	auto file = std::make_shared<FileReader>(fd);
 	std::shared_ptr<Reader> resource;
-	if (!MacBinary::isMacBinary(file.get()))
+	if (!file->isDirectory() && !MacBinary::isMacBinary(file.get()))
 		resource = imageResourceFork(path);
 	readDiskImage(std::move(file), std::move(resource), image);
 }

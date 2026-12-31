@@ -7,6 +7,7 @@ Without darling-dmg, the only way to do this would be to manually extract the DM
 ## Supported file types
 
 * DMG (UDIF) files containing an Apple Disk Image.
+* Version 3 sparse images with chained indexes, and sparse bundles with XML property lists.
 * Disk Copy 6 (NDIF) images with stored, zero-filled, or ADC-compressed chunks. The resource fork may be embedded
   in MacBinary, stored in the Linux `user.com.apple.ResourceFork` extended attribute, or kept in an AppleDouble
   `._name` companion. KenCode compression is recognized but is not supported.
@@ -29,7 +30,8 @@ Pascal-area entries as contiguous plain files.
 
 This means, darling-dmg can mount DMG files or unpacked DMG files or a single partition carved out of the latter.
 
-Writing, DOS 3.3 file systems, Pascal file systems, and 2IMG nibble data are not supported. Access is read-only.
+FUSE mounts are read-only. The library can write to HFS+ and HFSX images, see below.
+DOS 3.3 file systems, Pascal file systems, and 2IMG nibble data are unsupported.
 MOOF Twiggy and 720 KB disks are unsupported. Reads of missing or damaged sectors return I/O errors.
 Files on copy-protected disks are readable where their sectors decode, provided the volume metadata can be read.
 
@@ -82,7 +84,7 @@ darling-dmg <file-to-mount> <where-to-mount> [FUSE arguments]
 
 ### Accessing resource forks
 
-MFS, ProDOS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`. The Linux build lists these paths in their directory; a mount made under Darling does not, as a directory listing on macOS does not name forks.
+Read-only MFS, ProDOS, HFS, HFS+, and HFSX mounts expose Finder information as `com.apple.FinderInfo` and resource forks up to 64 KiB as `com.apple.ResourceFork`. To read a resource fork directly, open the literal path `/original/filename#..namedfork#rsrc`. The Linux build lists these paths in their directory; a mount made under Darling does not, as a directory listing on macOS does not name forks.
 
 For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an on-demand AppleDouble companion at `/original/._filename`. This requires Darling's AppleDouble xattr fallback. If that path already belongs to a catalog entry or exceeds the filesystem's filename limit, use the literal resource fork path.
 
@@ -90,3 +92,71 @@ For resource forks larger than 64 KiB, Darling's guest `getxattr()` can read an 
 
 Some people have had success with using darling-dmg as a library for their own use.
 
+
+## Writing HFS+ and HFSX images from the library
+
+Use `WritableStore::create` to create a raw file, sparse image, or sparse bundle. Pass
+it to `writePartitionMap` to get the byte range of a single HFS+ partition in a
+GPT or Apple Partition Map, or choose the entire disk. Pass the range to
+`HFSWriteVolume::format`. Format takes a UTF-8 volume name and defaults to
+case-insensitive HFS+ with 4096-byte allocation blocks. Request a case-sensitive
+volume to create HFSX. All formatted volumes are unjournaled. The tested
+volume sizes run from 1 MiB to 2 TiB. The block store allocates backing space
+as data is written.
+
+Use `HFSWriteVolume::open` to open an existing image for writing. The API
+provides directory and file operations, symlinks, file hard links, reads and
+writes for both forks, file metadata, extended attributes, and free space
+queries. Paths are absolute and use a colon to represent an on-disk slash.
+Callers resolve symlinks in path traversal and enforce access using the
+calling process's credentials. Names can use up to 255 UTF-16 units after
+decomposition. HFS+ case-insensitive comparison gives the
+order of TN1150's historical folding table. HFSX uses binary key order.
+
+A second writer gets `EBUSY`. The library also refuses journaled, locked,
+inconsistent, and uncleanly unmounted volumes with `EROFS`. The
+`lastMountedVersion` code `dDMG` identifies volumes written by this library. Any
+other code there means that another system wrote last, and the library refuses the
+volume with `EROFS`. `StorageError::code().value()`
+gives the POSIX error number.
+
+File gaps read as zeros and consume HFS+ allocation blocks. Extended
+attributes up to 3500 bytes are inline. Larger attributes use attribute forks,
+with a 1 MiB limit through the xattr API. Finder information and resource
+forks use their catalog fields. The fork I/O API can access larger resource
+forks. Catalog, extents overflow, and attributes trees are each limited to
+256 MiB and 1,048,576 leaf records.
+
+Format allocates contiguous space for all four special files. Metadata grows
+in clumps and is updated in place. The extents overflow file can use up to
+eight extents, since it must be located without consulting itself. The catalog
+and attributes files can use overflow extent records. A free-run index built
+from the allocation bitmap finds space for individual allocations. Blocks
+and tree nodes freed since the last flush are held until publication.
+
+Call `close()` explicitly to report write and sync errors. Before the first
+mutation, the writer persists the primary header's in-use flag. Flush writes
+file data and newly allocated nodes before changing reachable tree nodes. It
+writes modified nodes and bitmap blocks, then publishes the primary header.
+When a special fork grows, a dirty header publishes the new geometry before
+an existing node can point beyond the old fork end. The alternate header is
+updated for special-file layout changes and at close.
+
+An interruption can leave a partly updated tree, allocation map, or pair of
+volume headers. A file or directory changed since the preceding flush may be
+missing or partially updated. In-place file writes can leave partial file
+data. The volume stays marked as in use and can only be read from then on. To
+write again, copy its files to a new image.
+
+Sparse images default to 1 MiB bands and store the virtual size as a 64-bit
+sector count. The first index has 1008 entries and each continuation has 1010.
+The reader accepts bands in any order and limits the index to 65,536
+continuations and about four million populated bands. Sparse bundles use
+`Info.plist`, `Info.bckup`, `token`, and hexadecimal names in `bands`.
+Both formats support growth and keep writes of zeros to absent bands sparse.
+
+Build tests with `-DWITH_DMG_TESTS=ON`. The writer suite uses `fsck.hfsplus`
+if it is available on PATH or supplied via `-DDMG_FSCK_HFSPLUS=/path/to/fsck.hfsplus`.
+`-DDMG_LONG_WRITE_TESTS=ON` adds the large-volume fill, Unicode ordering,
+reproducer matrix, fragmented metadata, and performance tests, and increases
+the number of fixed seeds and operations.

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Lubos Dolezel
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "TempPath.h"
 #include "DiskImage.h"
 #include "MacBinary.h"
 #include "MemoryReader.h"
@@ -376,17 +377,17 @@ class TempImage
 public:
 	explicit TempImage(const Bytes& bytes)
 	{
-		const int fd = mkstemp(m_path);
+		const int fd = mkstemp(&m_path[0]);
 		check(fd >= 0, "cannot create temporary image");
 		close(fd);
 		writeFile(m_path, bytes);
 	}
 	~TempImage()
 	{
-		unlink(m_path);
+		unlink(m_path.c_str());
 		unlink(companion().c_str());
 	}
-	const char* path() const { return m_path; }
+	const char* path() const { return m_path.c_str(); }
 	std::string companion() const
 	{
 		const std::string path = m_path;
@@ -394,7 +395,7 @@ public:
 		return path.substr(0, slash + 1) + "._" + path.substr(slash + 1);
 	}
 private:
-	char m_path[32] = "/tmp/ndif-test-XXXXXX";
+	std::string m_path = testTempPath("ndif-test-XXXXXX");
 };
 
 void verifyVolume(const char* path, const std::string& scheme = "")
@@ -602,9 +603,9 @@ void testSpeculativeResourceForks()
 	}
 #endif
 
-	char directory[] = "/tmp/ndif-long-name-XXXXXX";
-	check(mkdtemp(directory) != nullptr, "cannot create long-name test directory");
-	const long limit = pathconf(directory, _PC_NAME_MAX);
+	std::string directory = testTempPath("ndif-long-name-XXXXXX");
+	check(mkdtemp(&directory[0]) != nullptr, "cannot create long-name test directory");
+	const long limit = pathconf(directory.c_str(), _PC_NAME_MAX);
 	check(limit > 2, "invalid NAME_MAX for test directory");
 	for (const Bytes& bytes : { minimalMFS(), udif(minimalMFS()) })
 	{
@@ -613,7 +614,7 @@ void testSpeculativeResourceForks()
 		verifyVolume(path.c_str());
 		unlink(path.c_str());
 	}
-	rmdir(directory);
+	rmdir(directory.c_str());
 
 	TempImage wrapped(macBinary(minimalMFS(), Bytes(32, 0)));
 	verifyVolume(wrapped.path());
