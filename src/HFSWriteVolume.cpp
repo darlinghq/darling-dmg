@@ -9,7 +9,6 @@
 #include "unichar.h"
 #include "be.h"
 #include <unicode/unorm2.h>
-#include <unicode/unorm.h>
 #include <unicode/ustring.h>
 #include <algorithm>
 #include <array>
@@ -97,36 +96,10 @@ Name utf16(const std::string& name, size_t limit, bool decompose)
 		result.assign(input.begin(), input.end());
 	else
 	{
-		// TN1150. Segments exempt from decomposition are also canonical ordering boundaries.
-		auto exempt = [&](size_t i) {
-			return (input[i] >= 0x2000 && input[i] <= 0x2fff) ||
-				(input[i] >= 0xf900 && input[i] <= 0xfaff) ||
-				(input[i] == 0xd87e && i + 1 < input.size() && input[i + 1] <= 0xddff);
-		};
-		for (size_t i = 0; i < input.size();)
-		{
-			if (exempt(i))
-			{
-				const bool pair = input[i] == 0xd87e;
-				result.push_back(input[i++]);
-				if (pair)
-					result.push_back(input[i++]);
-				continue;
-			}
-			size_t end = i + 1;
-			while (end < input.size() && !exempt(end))
-				++end;
-			std::vector<UChar> segment(limit + 1);
-			status = U_ZERO_ERROR;
-			const int32_t n = unorm_normalize(input.data() + i, end - i, UNORM_NFD, UNORM_UNICODE_3_2,
-				segment.data(), segment.size(), &status);
-			if (status == U_BUFFER_OVERFLOW_ERROR)
-				error(ENAMETOOLONG, "Decomposed HFS+ name is too long");
-			if (U_FAILURE(status))
-				error(EILSEQ, "Cannot decompose HFS+ name");
-			result.insert(result.end(), segment.begin(), segment.begin() + n);
-			i = end;
-		}
+		std::vector<UChar> parts;
+		if (!decomposeHFSPlus(input, parts))
+			error(EILSEQ, "Cannot decompose HFS+ name");
+		result.assign(parts.begin(), parts.end());
 	}
 	if (result.size() > limit)
 		error(ENAMETOOLONG, "HFS+ name is too long");

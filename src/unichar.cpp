@@ -5,6 +5,8 @@
 #include <unicode/ucnv.h>
 #include <unicode/errorcode.h>
 #include <unicode/unorm2.h>
+#include <unicode/unorm.h>
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <stdexcept>
@@ -88,6 +90,54 @@ uint16_t foldHFSPlus(uint16_t c)
 		return result;
 	}();
 	return table[c];
+}
+
+bool decomposeHFSPlus(const std::vector<UChar>& input, std::vector<UChar>& result)
+{
+	// TN1150. Segments exempt from decomposition are also canonical ordering boundaries.
+	const auto exempt = [&](size_t i) {
+		return (input[i] >= 0x2000 && input[i] <= 0x2fff) ||
+			(input[i] >= 0xf900 && input[i] <= 0xfaff) ||
+			(input[i] == 0xd87e && i + 1 < input.size() && input[i + 1] <= 0xddff);
+	};
+	result.clear();
+	for (size_t i = 0; i < input.size();)
+	{
+		if (exempt(i))
+		{
+			const bool pair = input[i] == 0xd87e;
+			result.push_back(input[i++]);
+			if (pair)
+				result.push_back(input[i++]);
+			continue;
+		}
+		size_t end = i + 1;
+		while (end < input.size() && !exempt(end))
+			++end;
+		// No character becomes longer than four in this version
+		std::vector<UChar> segment((end - i) * 4);
+		UErrorCode status = U_ZERO_ERROR;
+		const int32_t n = unorm_normalize(input.data() + i, end - i, UNORM_NFD, UNORM_UNICODE_3_2,
+			segment.data(), segment.size(), &status);
+		if (U_FAILURE(status))
+			return false;
+		result.insert(result.end(), segment.begin(), segment.begin() + n);
+		i = end;
+	}
+	return true;
+}
+
+std::string storedNameHFSPlus(const std::string& name)
+{
+	if (std::all_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x80; }))
+		return name;
+	const UnicodeString text = UnicodeString::fromUTF8(name);
+	std::vector<UChar> parts;
+	if (!decomposeHFSPlus(std::vector<UChar>(text.getBuffer(), text.getBuffer() + text.length()), parts))
+		return name;
+	std::string result;
+	UnicodeString(parts.data(), parts.size()).toUTF8String(result);
+	return result;
 }
 
 bool EqualNoCase(const HFSString& str1, const std::string& str2)
