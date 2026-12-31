@@ -80,8 +80,7 @@ int32_t DMGPartition::read(void* buf, int32_t count, uint64_t offset)
 		//std::cout << "Reading from offset " << offset << " " << count << " bytes\n";
 		//std::cout << "Run sector " << itRun->first << " run index=" << itRun->second << std::endl;
 		
-		if (!done)
-			offsetInSector = offset - itRun->first*SECTOR_SIZE;
+		offsetInSector = offset + done - itRun->first * SECTOR_SIZE;
 		
 		thistime = readRun(((char*)buf) + done, itRun->second, offsetInSector, count-done);
 		if (!thistime)
@@ -98,7 +97,10 @@ int32_t DMGPartition::readRun(void* buf, int32_t runIndex, uint64_t offsetInSect
 	BLKXRun* run = &m_table->runs[runIndex];
 	RunType runType = RunType(be(run->type));
 	
-	count = std::min<uint64_t>(count, uint64_t(be(run->sectorCount))*512 - offsetInSector);
+	const uint64_t sectors = be(run->sectorCount);
+	if (sectors > UINT64_MAX / SECTOR_SIZE || offsetInSector >= sectors * SECTOR_SIZE)
+		return 0;
+	count = std::min<uint64_t>(count, sectors * SECTOR_SIZE - offsetInSector);
 	
 #ifdef DEBUG
 	std::cout << "readRun(): runIndex = " << runIndex << ", offsetInSector = " << offsetInSector << ", count = " << count << std::endl;

@@ -31,7 +31,7 @@ static uint64_t physicalMemory()
 }
 
 DMGDisk::DMGDisk(std::shared_ptr<Reader> reader)
-	: m_reader(reader), m_zone(cachedBlocks(physicalMemory()))
+	: m_reader(reader), m_kolyXML(nullptr, xmlFreeDoc), m_zone(cachedBlocks(physicalMemory()))
 {
 	uint64_t offset = m_reader->length();
 
@@ -49,14 +49,14 @@ DMGDisk::DMGDisk(std::shared_ptr<Reader> reader)
 	loadKoly(m_udif);
 }
 
-DMGDisk::~DMGDisk()
-{
-	xmlFreeDoc(m_kolyXML);
-}
+DMGDisk::~DMGDisk() = default;
 
 bool DMGDisk::isDMG(std::shared_ptr<Reader> reader)
 {
-	uint64_t offset = reader->length() - 512;
+	const uint64_t length = reader->length();
+	if (length < 512)
+		return false;
+	const uint64_t offset = length - 512;
 	decltype(UDIFResourceFile::fUDIFSignature) sig = 0;
 
 	reader->read(&sig, sizeof(sig), offset);
@@ -66,8 +66,6 @@ bool DMGDisk::isDMG(std::shared_ptr<Reader> reader)
 void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 {
 	std::unique_ptr<char[]> xmlData;
-	xmlXPathContextPtr xpathContext;
-	xmlXPathObjectPtr xpathObj;
 	uint64_t offset, length;
 	bool simpleWayOK = false;
 
@@ -78,24 +76,29 @@ void DMGDisk::loadKoly(const UDIFResourceFile& koly)
 		loadResourceFork(koly);
 	else
 	{
+		const uint64_t trailer = m_reader->length() - sizeof(koly);
+		if (!length || length > 32 * 1024 * 1024 || offset > trailer || length > trailer - offset)
+			throw io_error("Invalid UDIF property list range");
 		xmlData.reset(new char[length]);
-		m_reader->read(xmlData.get(), length, offset);
-
-		m_kolyXML = xmlParseMemory(xmlData.get(), length);
+		if (m_reader->read(xmlData.get(), length, offset) != int32_t(length))
+			throw io_error("Short read of UDIF property list");
+		m_kolyXML.reset(xmlReadMemory(xmlData.get(), length, nullptr, nullptr, XML_PARSE_NONET));
+		if (!m_kolyXML || (m_kolyXML->intSubset && m_kolyXML->intSubset->children))
+			throw io_error("Invalid UDIF property list");
 	}
 
 //#if 0 // Asian copies of OS X put crap UTF characters into XML data making type/name parsing unreliable
-	xpathContext = xmlXPathNewContext(m_kolyXML);
+	std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> xpathContext(
+		xmlXPathNewContext(m_kolyXML.get()), xmlXPathFreeContext);
 
 	// select all partition dictionaries with partition ID >= 0
-	xpathObj = xmlXPathEvalExpression((const xmlChar*) "/plist/dict/key[text()='resource-fork']/following-sibling::dict[1]/key[text()='blkx']"
-			"/following-sibling::array[1]/dict[key[text()='ID']/following-sibling::string[1][text() >= 0]]", xpathContext);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> xpathObj(
+		xmlXPathEvalExpression((const xmlChar*) "/plist/dict/key[text()='resource-fork']/following-sibling::dict[1]/key[text()='blkx']"
+			"/following-sibling::array[1]/dict[key[text()='ID']/following-sibling::string[1][text() >= 0]]", xpathContext.get()),
+		xmlXPathFreeObject);
 
 	if (xpathObj && xpathObj->nodesetval)
-		simpleWayOK = loadPartitionElements(xpathContext, xpathObj->nodesetval);
-	
-	xmlXPathFreeObject(xpathObj);
-	xmlXPathFreeContext(xpathContext);
+		simpleWayOK = loadPartitionElements(xpathContext.get(), xpathObj->nodesetval);
 //#else
 	
 	if (!simpleWayOK)
@@ -176,9 +179,9 @@ void DMGDisk::loadResourceFork(const UDIFResourceFile& koly)
 		return xmlNewTextChild(parent, nullptr, BAD_CAST element, BAD_CAST content.c_str());
 	};
 
-	m_kolyXML = xmlNewDoc(BAD_CAST "1.0");
+	m_kolyXML.reset(xmlNewDoc(BAD_CAST "1.0"));
 	xmlNodePtr plist = xmlNewNode(nullptr, BAD_CAST "plist");
-	xmlDocSetRootElement(m_kolyXML, plist);
+	xmlDocSetRootElement(m_kolyXML.get(), plist);
 	xmlNodePtr root = xmlNewChild(plist, nullptr, BAD_CAST "dict", nullptr);
 	text(root, "key", "resource-fork");
 	xmlNodePtr types = xmlNewChild(root, nullptr, BAD_CAST "dict", nullptr);
@@ -297,9 +300,9 @@ BLKXTable* DMGDisk::loadBLKXTableForPartition(int index)
 	BLKXTable* rv = nullptr;
 
 	sprintf(expr, "string(/plist/dict/key[text()='resource-fork']/following-sibling::dict[1]/key[text()='blkx']"
-		"/following-sibling::array[1]/dict[key[text()='ID']/following-sibling::string[text() = %d]]/key[text()='Data']/following-sibling::data)", index);
+		"/following-sibling::array[1]/dict[key[text()='ID']/following-sibling::*[1][number(text()) = %d]]/key[text()='Data']/following-sibling::data)", index);
 
-	xpathContext = xmlXPathNewContext(m_kolyXML);
+	xpathContext = xmlXPathNewContext(m_kolyXML.get());
 	xpathObj = xmlXPathEvalExpression((const xmlChar*) expr, xpathContext);
 
 	if (xpathObj && xpathObj->stringval && *xpathObj->stringval)
@@ -335,7 +338,7 @@ bool DMGDisk::resource(const std::string& type, int id, std::vector<uint8_t>& da
 		+ "']/following-sibling::array[1]/dict[key[text()='ID']/following-sibling::string[1][text()='" + std::to_string(id)
 		+ "']]/key[text()='Data']/following-sibling::data[1])";
 
-	xmlXPathContextPtr xpathContext = xmlXPathNewContext(m_kolyXML);
+	xmlXPathContextPtr xpathContext = xmlXPathNewContext(m_kolyXML.get());
 	xmlXPathObjectPtr xpathObj = xmlXPathEvalExpression((const xmlChar*) expr.c_str(), xpathContext);
 	bool found = false;
 
@@ -388,6 +391,8 @@ bool DMGDisk::base64Decode(const std::string& input, std::vector<uint8_t>& outpu
 
 std::shared_ptr<Reader> DMGDisk::readerForPartition(int index)
 {
+	if (index < 0 || size_t(index) >= m_partitions.size())
+		throw io_error("Invalid UDIF partition number");
 	// Partition data tables are numbered from -1 up; a damaged image may lack the one asked for.
 	const int lastTableID = int(m_partitions.size()) + 256;
 

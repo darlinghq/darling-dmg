@@ -10,7 +10,7 @@
 #include "exceptions.h"
 
 HFSVolume::HFSVolume(std::shared_ptr<Reader> reader)
-: m_reader(reader), m_embeddedReader(nullptr), m_overflowExtents(nullptr), m_attributes(nullptr),
+: m_reader(reader), m_embeddedReader(nullptr),
   m_fileZone(6400), m_btreeZone(6400)
 {
 	static_assert(sizeof(HFSPlusVolumeHeader) >= sizeof(HFSMasterDirectoryBlock), "Bad read is about to happen");
@@ -28,22 +28,22 @@ HFSVolume::HFSVolume(std::shared_ptr<Reader> reader)
 	if (be(m_header.signature) != HFSP_SIGNATURE && be(m_header.signature) != HFSX_SIGNATURE)
 		throw io_error("Invalid HFS+/HFSX signature");
 
+	// TN1150. Fork readers use the allocation block size as their divisor.
+	const uint32_t blockSize = be(m_header.blockSize);
+	if (blockSize < 512 || (blockSize & (blockSize - 1)))
+		throw io_error("Invalid HFS+ allocation block size");
+
 	std::shared_ptr<HFSFork> fork (new HFSFork(this, m_header.extentsFile));
-	m_overflowExtents = new HFSExtentsOverflowBTree(fork, &m_btreeZone);
+	m_overflowExtents.reset(new HFSExtentsOverflowBTree(fork, &m_btreeZone));
 	
 	if (m_header.attributesFile.logicalSize != 0)
 	{
 		fork.reset(new HFSFork(this, m_header.attributesFile, kHFSAttributesFileID));
-		m_attributes = new HFSAttributeBTree(fork, &m_btreeZone);
+		m_attributes.reset(new HFSAttributeBTree(fork, &m_btreeZone, this));
 	}
 }
 
-HFSVolume::~HFSVolume()
-{
-	delete m_attributes;
-	delete m_overflowExtents;
-	//delete m_embeddedReader;
-}
+HFSVolume::~HFSVolume() = default;
 
 void HFSVolume::processEmbeddedHFSPlus(const HFSMasterDirectoryBlock& block)
 {
@@ -98,6 +98,11 @@ void HFSVolume::itemCounts(uint32_t& files, uint32_t& folders) const
 	folders = be(m_header.folderCount);
 }
 
+uint32_t HFSVolume::lastMountedVersion() const
+{
+	return be(m_header.lastMountedVersion);
+}
+
 uint32_t HFSVolume::blockSize() const
 {
 	return be(m_header.blockSize);
@@ -110,8 +115,8 @@ bool HFSVolume::isHFSX() const
 
 void HFSVolume::usage(uint64_t& totalBytes, uint64_t& freeBytes) const
 {
-	totalBytes = be(m_header.blockSize) * be(m_header.totalBlocks);
-	freeBytes = be(m_header.blockSize) * be(m_header.freeBlocks);
+	totalBytes = uint64_t(be(m_header.blockSize)) * be(m_header.totalBlocks);
+	freeBytes = uint64_t(be(m_header.blockSize)) * be(m_header.freeBlocks);
 }
 
 HFSCatalogBTree* HFSVolume::rootCatalogTree()

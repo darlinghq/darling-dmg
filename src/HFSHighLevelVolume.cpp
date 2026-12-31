@@ -374,6 +374,9 @@ void HFSHighLevelVolume::hfs_nativeToStat(const HFSPlusCatalogFileOrFolder& ff, 
 	stat->st_ino = be(ff.file.fileID);
 	stat->st_blksize = 512;
 	stat->st_nlink = be(ff.file.permissions.special.linkCount);
+	// TN1150 reserves the link count for hard-link inodes. Ordinary records may carry zero.
+	if (be(ff.file.recordType) == RecordType::kHFSPlusFileRecord && stat->st_nlink == 0)
+		stat->st_nlink = 1;
 
 	if (be(ff.file.recordType) == RecordType::kHFSPlusFileRecord)
 	{
