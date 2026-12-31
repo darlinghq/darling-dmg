@@ -4,8 +4,11 @@
 #include <unicode/uchar.h>
 #include <unicode/ucnv.h>
 #include <unicode/errorcode.h>
+#include <unicode/unorm2.h>
 #include <cassert>
 #include <iostream>
+#include <stdexcept>
+#include <vector>
 using icu::UnicodeString;
 UConverter *g_utf16be;
 
@@ -25,36 +28,66 @@ std::string UnicharToString(uint16_t length, const unichar* string)
 	return result;
 }
 
+namespace
+{
+bool afterUnicode21(UChar32 c)
+{
+	UVersionInfo version;
+	u_charAge(c, version);
+	return version[0] > 2 || (version[0] == 2 && version[1] > 1);
+}
+
+uint16_t foldNonASCII(uint16_t c, const UNormalizer2* decomposer)
+{
+	// Directional and joining marks are ignored.
+	if ((c >= 0x200c && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+		(c >= 0x206a && c <= 0x206f) || c == 0xfeff)
+		return 0;
+
+	// The capital Georgian letters of that time had the later Mkhedruli letters as their lowercase.
+	if (c >= 0x10a0 && c <= 0x10c5)
+		return c + 0x30;
+
+	// Capitals without a lowercase letter in TN1150: letterlike and circled ones, Latin YR, and four Cyrillic ones.
+	if ((c >= 0x2100 && c <= 0x214f) || (c >= 0x24b6 && c <= 0x24cf) ||
+		c == 0x01a6 || c == 0x04d4 || c == 0x04d8 || c == 0x04e0 || c == 0x04e8)
+		return c;
+
+	const UChar32 lower = u_tolower(c);
+	if (lower == c || lower > 0xffff || afterUnicode21(c) || afterUnicode21(lower))
+		return c;
+
+	// Names are stored decomposed, so the characters which have a decomposition are not folded.
+	UErrorCode error = U_ZERO_ERROR;
+	UChar parts[8];
+	if (unorm2_getRawDecomposition(decomposer, c, parts, 8, &error) >= 0)
+		return c;
+	return lower;
+}
+}
+
+// TN1150 folds case with a table of the Unicode 2 era. This is the same mapping as a rule over the Unicode character
+// data. The order of every code point was compared with fsck.hfsplus, used as a black box, and agrees. The checksum
+// of the whole mapping is in the test (HFSWrite-names), as another ICU version must not change it: the order of the
+// catalog depends on it.
 uint16_t foldHFSPlus(uint16_t c)
 {
 	if (!c)
 		return 0xffff;
 	if (c < 0x80)
 		return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
-	if ((c >= 0x200c && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
-		(c >= 0x206a && c <= 0x206f) || c == 0xfeff)
-		return 0;
 
-	// TN1150 uses a historical repertoire. The ordering probes cover these
-	// Georgian, symbol and letter exceptions without importing a fold table.
-	if (c >= 0x10a0 && c <= 0x10c5)
-		return c + 0x30;
-	if ((c >= 0x2100 && c <= 0x214f) || (c >= 0x24b6 && c <= 0x24cf) ||
-		c == 0x01a6 || c == 0x04d8 || c == 0x04e8)
-		return c;
-
-	// An approximation: TN1150 folds case with a fixed table of the Unicode 2.1 era. For the rest of its
-	// characters use the lowercase pairs which existed in Unicode 2.1.
-	const UChar32 lower = u_tolower(c);
-	if (lower == c || lower > 0xffff)
-		return c;
-	UVersionInfo age, lowerAge;
-	u_charAge(c, age);
-	u_charAge(lower, lowerAge);
-	const auto later = [](const UVersionInfo& version) {
-		return version[0] > 2 || (version[0] == 2 && version[1] > 1);
-	};
-	return later(age) || later(lowerAge) ? c : lower;
+	static const std::vector<uint16_t> table = [] {
+		UErrorCode error = U_ZERO_ERROR;
+		const UNormalizer2* decomposer = unorm2_getNFCInstance(&error);
+		if (U_FAILURE(error))
+			throw std::runtime_error("No Unicode data for the order of HFS+ names");
+		std::vector<uint16_t> result(0x10000);
+		for (uint32_t i = 0x80; i < result.size(); ++i)
+			result[i] = foldNonASCII(i, decomposer);
+		return result;
+	}();
+	return table[c];
 }
 
 bool EqualNoCase(const HFSString& str1, const std::string& str2)

@@ -11,6 +11,7 @@
 #include <unicode/utf8.h>
 #include "TempPath.h"
 #include "be.h"
+#include "unichar.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -568,6 +569,66 @@ void letters()
 	image.checkDisk();
 	std::cout << single << " assigned BMP letters, " << pairs << " one-letter pairs, "
 		<< equivalent << " equivalent by HFS+ folding\n";
+}
+
+void names()
+{
+	// The mapping which fsck.hfsplus uses to compare names, found by its verdict on volumes with every code point
+	// placed between the names it is equal to, and all the others in a row. U+0000 comes last.
+	uint32_t crc = crc32(0, nullptr, 0);
+	for (uint32_t c = 0; c < 0x10000; ++c)
+	{
+		const uint16_t folded = foldHFSPlus(c);
+		const uint8_t bytes[] = {uint8_t(folded >> 8), uint8_t(folded)};
+		crc = crc32(crc, bytes, sizeof(bytes));
+	}
+	require(crc == 0x46291121, "the case folding of HFS+ names changed");
+
+	Fixture image(128 * MiB);
+	auto& v = *image.volume;
+	std::map<HFSWriteVolume::CNID, std::pair<HFSWriteVolume::CNID, std::string>> files;
+	unsigned equivalent = 0;
+	const auto add = [&](HFSWriteVolume::CNID folder, const std::string& name) {
+		try { files[v.create(HFSWriteVolume::Reference::child(folder, name), 0644, 0, 0).status.st_ino] = {folder, name}; }
+		catch (const StorageError& failure)
+		{
+			if (failure.code().value() != EEXIST)
+				throw;
+			++equivalent;
+		}
+	};
+	const auto letters = v.mkdir(HFSWriteVolume::Reference::path("/One"), 0755, 0, 0).status.st_ino;
+	const auto strings = v.mkdir(HFSWriteVolume::Reference::path("/Many"), 0755, 0, 0).status.st_ino;
+	std::vector<unsigned> disputed;
+	for (unsigned c = 1; c < 0x10000; ++c)
+	{
+		// All of the letters with case are in what is left. An ideograph or a syllable is like the next one.
+		if (U_IS_SURROGATE(c) || c == '/' || c == '.' || (c >= 0x3100 && c < 0xf900 && c % 64))
+			continue;
+		add(letters, utf8Letter(c));
+		if (c > 0x7f && (u_tolower(c) != UChar32(c) || u_toupper(c) != UChar32(c) || !foldHFSPlus(c)))
+			disputed.push_back(c);
+	}
+	std::mt19937 random(168);
+	for (unsigned i = 0; i < 15000; ++i)
+	{
+		// A few characters, so that many names share a beginning.
+		std::string name;
+		const unsigned base = random() % disputed.size();
+		for (unsigned length = 1 + random() % 4; length; --length)
+			name += utf8Letter(random() % 4 ? disputed[(base + random() % 6) % disputed.size()] : 'a' + random() % 3);
+		if (random() % 8 == 0)
+			name += utf8Letter(0x10400 + random() % 80);
+		add(strings, name);
+	}
+	for (const auto& file : files)
+	{
+		require(v.stat(HFSWriteVolume::Reference::child(file.second.first, file.second.second)).status.st_ino == file.first,
+			"a name does not lead to its file");
+	}
+	image.closeWriter();
+	image.checkDisk();
+	std::cout << files.size() << " names, " << equivalent << " equal to another one\n";
 }
 
 void mapNodes()
@@ -1488,6 +1549,8 @@ int main(int argc, char** argv)
 			scale();
 		else if (suite == "large-geometry")
 			largeGeometry();
+		else if (suite == "names")
+			names();
 		else if (suite == "letters")
 			letters();
 		else if (suite == "fragmented-attributes")
