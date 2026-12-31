@@ -2323,7 +2323,7 @@ void HFSWriteVolume::chflags(const Reference& path, uint32_t flags)
 	});
 }
 
-std::vector<std::string> HFSWriteVolume::listXattr(const Reference& path)
+std::vector<std::string> HFSWriteVolume::listXattr(const Reference& path, uint64_t largest)
 {
 	auto& v = *m_impl;
 	std::lock_guard<std::mutex> lock(v.mutex);
@@ -2331,10 +2331,17 @@ std::vector<std::string> HFSWriteVolume::listXattr(const Reference& path)
 	const auto item = v.at(path);
 	std::vector<std::string> names;
 	for (const auto& key : v.attributeKeys(cnid(item.entry)))
-		names.push_back(utf8(key, 12, false));
+	{
+		const auto& value = v.attrs.find(key)->value;
+		const uint64_t size = get32(value, 0) == kHFSPlusAttrInlineData ? get32(value, 12) :
+			be(decode<HFSPlusForkData>(value, 8).logicalSize);
+		if (size <= largest)
+			names.push_back(utf8(key, 12, false));
+	}
 	if (hasFinderInfo(item))
 		names.emplace_back(FinderInfo);
-	if (!isFolder(item.entry) && item.entry.file.resourceFork.logicalSize)
+	if (!isFolder(item.entry) && item.entry.file.resourceFork.logicalSize &&
+		be(item.entry.file.resourceFork.logicalSize) <= largest)
 		names.emplace_back(ResourceFork);
 	return names;
 }

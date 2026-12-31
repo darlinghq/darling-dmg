@@ -439,14 +439,11 @@ std::vector<uint8_t> FuseWriteSession::listxattr(Inode id)
 {
 	return run(false, [&] {
 		std::vector<uint8_t> names;
-		for (const auto& attribute : m_volume->listXattr(Ref::inode(id)))
+		// A program which copies all the attributes in the list would fail with one that Linux cannot return.
+		for (const auto& attribute : m_volume->listXattr(Ref::inode(id), XattrLimit))
 		{
-			if (attribute == ResourceFork)
-			{
-				const auto size = m_volume->resourceSize(id);
-				if (!size || size > XattrLimit)
-					continue;
-			}
+			if (attribute == ResourceFork && !m_volume->resourceSize(id))
+				continue;
 			if (attribute == FinderInfo)
 			{
 				try { m_volume->visibleFinderInfo(id); }
