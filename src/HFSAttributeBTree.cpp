@@ -108,47 +108,41 @@ std::vector<uint8_t> HFSAttributeBTree::readForkAttribute(HFSBTreeNode& node, in
 	return data;
 }
 
-std::map<std::string, std::vector<uint8_t>> HFSAttributeBTree::getattr(HFSCatalogNodeID cnid)
+std::vector<std::string> HFSAttributeBTree::names(HFSCatalogNodeID cnid, uint64_t maximum)
 {
 	HFSPlusAttributeKey key;
-	std::vector<std::shared_ptr<HFSBTreeNode>> leaves;
-	std::map<std::string, std::vector<uint8_t>> rv;
+	std::vector<std::string> result;
 
 	memset(&key, 0, sizeof(key));
 	key.fileID = htobe32(cnid);
 
-	leaves = findLeafNodes((Key*) &key, cnidComparator);
-	
-	for (std::shared_ptr<HFSBTreeNode> leafPtr : leaves)
+	for (const auto& leaf : findLeafNodes((Key*) &key, cnidComparator))
 	{
-		HFSBTreeNode& leaf = *leafPtr;
-		for (int i = 0; i < leaf.recordCount(); i++)
+		for (int i = 0; i < leaf->recordCount(); i++)
 		{
-			HFSPlusAttributeKey* recordKey = leaf.getFixedKey<HFSPlusAttributeKey>(i);
-			HFSPlusAttributeDataInline* data;
-			std::vector<uint8_t> vecData;
-			std::string name;
-
+			const auto* recordKey = leaf->getFixedKey<HFSPlusAttributeKey>(i);
 			if (be(recordKey->fileID) != cnid)
 				continue;
+			recordKey = leaf->getRecordKey<HFSPlusAttributeKey>(i);
 
-			data = leaf.getRecordData<HFSPlusAttributeDataInline>(i, sizeof(HFSPlusAttributeDataInline));
-			checkRecord(leaf, data);
+			const auto* data = leaf->getRecordData<HFSPlusAttributeDataInline>(i, sizeof(HFSPlusAttributeDataInline));
+			checkRecord(*leaf, data);
 
-			// process data
+			uint64_t size;
 			if (be(data->recordType) == kHFSPlusAttrInlineData)
-				vecData.assign(data->attrData, data->attrData + be(data->attrSize));
+				size = be(data->attrSize);
 			else if (be(data->recordType) == kHFSPlusAttrForkData && m_volume)
-				vecData = readForkAttribute(leaf, i, recordKey);
+			{
+				memcpy(&size, leaf->getRecordData<uint8_t>(i, 8 + sizeof(size)) + 8, sizeof(size));
+				size = be(size);
+			}
 			else
 				continue;
-			name = UnicharToString(nameLength(recordKey), recordKey->attrName);
-			
-			rv[name] = vecData;
+			if (size <= maximum)
+				result.push_back(UnicharToString(nameLength(recordKey), recordKey->attrName));
 		}
 	}
-	
-	return rv;
+	return result;
 }
 
 bool HFSAttributeBTree::getattr(HFSCatalogNodeID cnid, const std::string& attrName, std::vector<uint8_t>& dataOut)

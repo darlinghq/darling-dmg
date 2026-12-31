@@ -631,6 +631,51 @@ void names()
 	std::cout << files.size() << " names, " << equivalent << " equal to another one\n";
 }
 
+void largeAttributes()
+{
+	// The list has what a program can read through Linux: attributes up to 64 KiB. It needs none of their data.
+	Fixture image(16 * MiB);
+	auto& v = *image.volume;
+	v.create("/file", 0644);
+	v.setXattr("/file", "org.example.small", Bytes(3, 1));
+	v.setXattr("/file", "org.example.64k", Bytes(65536, 2));
+	v.setXattr("/file", "org.example.larger", Bytes(65537, 3));
+	v.setXattr("/file", "org.example.other", Bytes(65535, 4));
+	image.closeWriter();
+	const auto check = [&] {
+		const auto disk = image.reader();
+		const auto names = disk.volume->listXattr("/file");
+		require(std::set<std::string>(names.begin(), names.end()) ==
+			std::set<std::string>{"org.example.small", "org.example.64k", "org.example.other"},
+			"wrong list of extended attributes");
+		require(disk.volume->getXattr("/file", "org.example.small") == Bytes(3, 1), "small attribute differs");
+	};
+	check();
+
+	// macOS allows more than the writer. The record says 5 MiB here, and its extents do not fit that.
+	const int fd = open(image.path.c_str(), O_RDWR | O_CLOEXEC);
+	require(fd >= 0, "cannot open the test image");
+	Bytes bytes(16 * MiB);
+	require(pread(fd, bytes.data(), bytes.size(), 0) == ssize_t(bytes.size()), "cannot read the test image");
+	for (uint32_t size : {65535U, 65537U})
+	{
+		Bytes field(8);
+		HFSWrite::put32(field, 4, size);
+		field.insert(field.begin(), {0, 0, 0, 0x20, 0, 0, 0, 0});
+		const auto at = std::search(bytes.begin(), bytes.end(), field.begin(), field.end());
+		require(at != bytes.end(), "no record of the attribute fork");
+		const uint8_t large[] = {0, 0x50, 0, 0};
+		require(pwrite(fd, large, sizeof(large), at - bytes.begin() + 12) == sizeof(large), "cannot change the record");
+	}
+	close(fd);
+	const auto disk = image.reader();
+	require(disk.volume->listXattr("/file").size() == 2, "a large attribute hides the others");
+	require(disk.volume->getXattr("/file", "org.example.small") == Bytes(3, 1), "small attribute differs");
+	try { disk.volume->getXattr("/file", "org.example.larger"); }
+	catch (const std::exception&) { return; }
+	throw std::runtime_error("read an attribute without all of its extents");
+}
+
 void mapNodes()
 {
 	using namespace HFSWrite;
@@ -850,7 +895,9 @@ void modelCheck(ReadOnlyVolume& disk, const std::map<std::string, Model>& model)
 				(expected.data.empty() || read(*file, 0, expected.data.size()) == expected.data), "data differs: " + path);
 		}
 		const auto attributes = disk.listXattr(path);
-		require(attributes.size() == expected.attrs.size(), "attribute count differs: " + path);
+		require(attributes.size() == size_t(std::count_if(expected.attrs.begin(), expected.attrs.end(),
+			[](const std::pair<const std::string, Bytes>& attr) { return attr.second.size() <= 65536; })),
+			"attribute count differs: " + path);
 		for (const auto& attr : expected.attrs)
 			require(disk.getXattr(path, attr.first) == attr.second, "attribute value differs: " + path);
 	}
@@ -1534,6 +1581,7 @@ int main(int argc, char** argv)
 		else if (suite == "operations")
 		{
 			mapNodes();
+			largeAttributes();
 			operations();
 			refusal();
 		}

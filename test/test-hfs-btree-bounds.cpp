@@ -223,7 +223,7 @@ void attributes(const Bytes& tree, bool byName)
 	if (byName)
 		require(attributes.getattr(5, "x", value) && value.size() == 1);
 	else
-		require(attributes.getattr(5).at("x").size() == 1);
+		require(attributes.names(5, 1) == std::vector<std::string>{"x"} && attributes.names(5, 0).empty());
 }
 
 void extents(const Bytes& tree)

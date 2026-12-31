@@ -13,9 +13,8 @@ class HFSAttributeBTree : protected HFSBTree
 public:
 	HFSAttributeBTree(std::shared_ptr<HFSFork> fork, CacheZone* zone, HFSVolume* volume = nullptr);
 	
-	typedef std::map<std::string, std::vector<uint8_t>> AttributeMap;
-	
-	AttributeMap getattr(HFSCatalogNodeID cnid);
+	// The names of a file's attributes of up to maximum bytes. Their data is not read.
+	std::vector<std::string> names(HFSCatalogNodeID cnid, uint64_t maximum);
 	bool getattr(HFSCatalogNodeID cnid, const std::string& attrName, std::vector<uint8_t>& data);
 private:
 	HFSVolume* m_volume;
