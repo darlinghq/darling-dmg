@@ -68,6 +68,19 @@ uint64_t inodeFor(const Entry& entry)
 	return (uint64_t(1) << 32) | uint64_t(entry.headerBlock) << 16 | entry.slot;
 }
 
+// The access byte of ProDOS (Apple IIGS ProDOS 16 Reference, call CREATE): bit 0 is read-enable and bit 1 write-enable, which a locked file
+// doesn't have.
+// The volume is mounted read-only all the same; the write permission is for copies.
+mode_t permissions(uint8_t access, bool executable)
+{
+	mode_t mode = 0;
+	if (access & 1)
+		mode |= executable ? 0555 : 0444;
+	if (access & 2)
+		mode |= S_IWUSR;
+	return mode;
+}
+
 struct stat entryStat(const Entry& entry, bool resource)
 {
 	struct stat result{};
@@ -75,11 +88,8 @@ struct stat entryStat(const Entry& entry, bool resource)
 	result.st_blksize = 512;
 	result.st_nlink = entry.isDirectory() ? 2 : 1;
 	result.st_mode = entry.isDirectory() ? S_IFDIR : S_IFREG;
-	if (entry.access & 1)
-		result.st_mode |= entry.isDirectory() ? 0555 : 0444;
 	// S16, an application of GS/OS (GS/OS Reference, table F-1): a copy can be started by its path
-	if (entry.fileType == 0xb3 && (entry.access & 1) && !resource)
-		result.st_mode |= 0111;
+	result.st_mode |= permissions(entry.access, entry.isDirectory() || (entry.fileType == 0xb3 && !resource));
 	const ForkInfo& fork = resource ? entry.resourceFork : entry.dataFork;
 	if (!entry.isDirectory())
 	{
@@ -306,7 +316,7 @@ private:
 			return entryStat(found.entry, found.resource);
 		struct stat result{};
 		result.st_ino = RootBlock;
-		result.st_mode = S_IFDIR | ((m_storage.access() & 1) ? 0555 : 0);
+		result.st_mode = S_IFDIR | permissions(m_storage.access(), true);
 		result.st_nlink = 2;
 		result.st_blksize = 512;
 		result.st_atime = result.st_mtime = result.st_ctime =

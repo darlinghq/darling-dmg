@@ -415,7 +415,7 @@ void verifyVolume(const std::shared_ptr<ReadOnlyVolume>& volume)
 	const struct stat seed = volume->stat("/Seed.File");
 	check(seed.st_size == 4 && seed.st_blocks == 1 && seed.st_ino == 5 && seed.st_mtime == 946684740,
 		"ProDOS size, block use, inode, and 1999 date");
-	check(seed.st_nlink == 1 && (seed.st_mode & 0777) == 0444, "ProDOS read-only access mode and links");
+	check(seed.st_nlink == 1 && (seed.st_mode & 0777) == 0644, "ProDOS access mode and links");
 	check(volume->stat("/Sparse").st_ino == 6 && volume->stat("/Folder").st_ino == 273,
 		"stable key-block inode numbers");
 	const Bytes pascal = readAll(volume->openFile("/Pascal.Area"));
@@ -465,7 +465,7 @@ void verifyTypes(const Bytes& source)
 		image[entryOffset(2, 1) + 16] = one.type;
 		put16(image, entryOffset(2, 1) + 31, one.auxiliary);
 		check(finderText(image, "/Seed.File") == std::string(one.finder, 8) + std::string(24, '\0'), "exact ProDOS type");
-		check((openProDOSVolume(std::make_shared<MemoryReader>(image))->stat("/Seed.File").st_mode & 0777) == (one.type == 0xb3 ? 0555 : 0444),
+		check((openProDOSVolume(std::make_shared<MemoryReader>(image))->stat("/Seed.File").st_mode & 0777) == (one.type == 0xb3 ? 0755 : 0644),
 			"only an application can be executed");
 	}
 
@@ -541,6 +541,19 @@ void verifyDamage(const Bytes& source)
 	bad[entryOffset(2, 1) + 16] = 0xb3;
 	volume = open(bad);
 	check((volume->stat("/Seed.File").st_mode & 0777) == 0, "an application that cannot be read cannot be executed");
+	const struct { uint8_t access; mode_t file, application, folder; } permissions[] = {
+		{0xe3, 0644, 0755, 0755}, {0xc3, 0644, 0755, 0755}, {0x21, 0444, 0555, 0555}, {0x01, 0444, 0555, 0555}, {0x02, 0200, 0200, 0200},
+	};
+	for (const auto& one : permissions)
+	{
+		bad = source;
+		bad[entryOffset(2, 1) + 30] = bad[entryOffset(2, 0) + 30] = one.access;
+		volume = open(bad);
+		check((volume->stat("/Seed.File").st_mode & 0777) == one.file, "write permission of a file");
+		check((volume->stat("/").st_mode & 0777) == one.folder, "write permission of the volume");
+		bad[entryOffset(2, 1) + 16] = 0xb3;
+		check((open(bad)->stat("/Seed.File").st_mode & 0777) == one.application, "write permission of an application");
+	}
 	bad = source;
 	bad[entryOffset(3, 0)] = 0x11;
 	bad[entryOffset(3, 0) + 1] = '/';
