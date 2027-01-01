@@ -465,6 +465,8 @@ void verifyTypes(const Bytes& source)
 		image[entryOffset(2, 1) + 16] = one.type;
 		put16(image, entryOffset(2, 1) + 31, one.auxiliary);
 		check(finderText(image, "/Seed.File") == std::string(one.finder, 8) + std::string(24, '\0'), "exact ProDOS type");
+		check((openProDOSVolume(std::make_shared<MemoryReader>(image))->stat("/Seed.File").st_mode & 0777) == (one.type == 0xb3 ? 0555 : 0444),
+			"only an application can be executed");
 	}
 
 	Bytes image = source;
@@ -536,6 +538,9 @@ void verifyDamage(const Bytes& source)
 	bad[entryOffset(2, 1) + 30] = 0;
 	volume = open(bad);
 	check((volume->stat("/Seed.File").st_mode & 0777) == 0, "ProDOS read access bit is honored");
+	bad[entryOffset(2, 1) + 16] = 0xb3;
+	volume = open(bad);
+	check((volume->stat("/Seed.File").st_mode & 0777) == 0, "an application that cannot be read cannot be executed");
 	bad = source;
 	bad[entryOffset(3, 0)] = 0x11;
 	bad[entryOffset(3, 0) + 1] = '/';

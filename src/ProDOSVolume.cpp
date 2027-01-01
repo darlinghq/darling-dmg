@@ -77,6 +77,9 @@ struct stat entryStat(const Entry& entry, bool resource)
 	result.st_mode = entry.isDirectory() ? S_IFDIR : S_IFREG;
 	if (entry.access & 1)
 		result.st_mode |= entry.isDirectory() ? 0555 : 0444;
+	// S16, an application of GS/OS (GS/OS Reference, table F-1): a copy can be started by its path
+	if (entry.fileType == 0xb3 && (entry.access & 1) && !resource)
+		result.st_mode |= 0111;
 	const ForkInfo& fork = resource ? entry.resourceFork : entry.dataFork;
 	if (!entry.isDirectory())
 	{
